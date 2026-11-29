@@ -15,31 +15,23 @@ public class SocketsUDPServer : MonoBehaviour
     public bool showDebugView = true;
     public float clientTimeout = 5f;   // seconds of silence before a client is dropped
 
+    const int MaxPlayers = 6;
+    const int MaxNameLength = 16;
     const int MaxPacketSize = 64 * 1024;
+    const float MaxClockStep = 0.5f;          // seconds
     const int StartRepeats = 2;               // GameStart goes out 3 times, a lost one does not leave anybody behind
     const float StartRepeatInterval = 0.2f;   // seconds
 
-    // time: when the datagram arrived, taken on the network thread
-    struct Packet { public byte[] data; public EndPoint from; public DateTime time; }
-
-    class ClientInfo
-    {
-        public int id;
-        public EndPoint endPoint;
-        public string name;
-        public PlayerDTO2 data;
-        public TransformDTO state;
-        public bool hasState;
-        public DateTime lastSeen;
-    }
+    struct Packet { public byte[] data; public EndPoint from; }
 
     Socket m_socket;
-    readonly List<ClientInfo> m_clients = new List<ClientInfo>();
+    readonly List<ClientProxy> m_clients = new List<ClientProxy>();   // in the order they joined
     readonly List<Thread> m_threads = new List<Thread>();
     readonly ConcurrentQueue<Packet> m_inbox = new ConcurrentQueue<Packet>();
     readonly List<string> m_log = new List<string>();
     volatile bool m_running;
     volatile bool m_listening;
+    float m_clock;
     int m_nextId;
     GameStartDTO m_lastStart;
     int m_startRepeatsLeft;
@@ -47,9 +39,10 @@ public class SocketsUDPServer : MonoBehaviour
 
     public bool IsRunning { get { return m_running; } }
     public bool IsListening { get { return m_running && m_listening; } }
+
     public event Action<string> OnPlayerGone;   // "Anna left", "Anna timed out"
 
-    public int ClientCount { get { lock (m_clients) return m_clients.Count; } }
+    public int ClientCount { get { return m_clients.Count; } }
 
     void Start()
     {
@@ -61,8 +54,13 @@ public class SocketsUDPServer : MonoBehaviour
     public void StartNetwork()
     {
         if (m_running) return;
+
+        Packet old;
+        while (m_inbox.TryDequeue(out old)) { }
+
         m_running = true;
         m_nextId = 1;
+        m_startRepeatsLeft = 0;
         StartThread(ServerThread);
     }
 
@@ -75,7 +73,7 @@ public class SocketsUDPServer : MonoBehaviour
         // Closing the socket unblocks ReceiveFrom(). No Shutdown(): UDP has no connection
         if (m_socket != null) { try { m_socket.Close(); } catch { } m_socket = null; }
 
-        lock (m_clients) m_clients.Clear();
+        m_clients.Clear();
 
         Thread[] threads;
         lock (m_threads) { threads = m_threads.ToArray(); m_threads.Clear(); }
@@ -88,9 +86,12 @@ public class SocketsUDPServer : MonoBehaviour
 
     void Update()
     {
+        // If our own window freezes nobody can be heard, so that time does not count as silence
+        m_clock += Mathf.Min(Time.unscaledDeltaTime, MaxClockStep);
+
         Packet packet;
         while (m_inbox.TryDequeue(out packet))
-            OnPacketReceived(packet.data, packet.from, packet.time);
+            OnPacketReceived(packet.data, packet.from);
 
         // After the queue, so the pings waiting in it already count
         if (m_running) CheckTimeouts();
@@ -132,11 +133,6 @@ public class SocketsUDPServer : MonoBehaviour
         catch (ObjectDisposedException) { }
     }
 
-    public void SendString(string text, EndPoint to)
-    {
-        SendPacket(Messages.Text(text), to);
-    }
-
     void ReceiveLoop()
     {
         byte[] buffer = new byte[MaxPacketSize];
@@ -161,7 +157,7 @@ public class SocketsUDPServer : MonoBehaviour
             byte[] payload = new byte[received];
             Array.Copy(buffer, payload, received);
 
-            m_inbox.Enqueue(new Packet { data = payload, from = from, time = DateTime.UtcNow });
+            m_inbox.Enqueue(new Packet { data = payload, from = from });
         }
     }
 
@@ -228,15 +224,11 @@ public class SocketsUDPServer : MonoBehaviour
         return socket.ReceiveFrom(buffer, ref from);
     }
 
-    void OnPacketReceived(byte[] data, EndPoint from, DateTime time)
+    void OnPacketReceived(byte[] data, EndPoint from)
     {
-        // Any message proves the client is alive, not only PING
-        ClientInfo client;
-        lock (m_clients)
-        {
-            client = FindClient(from);
-            if (client != null) client.lastSeen = time;
-        }
+        // Any message proves the client is alive, not only Ping
+        ClientProxy client = FindClient(from);
+        if (client != null) client.lastSeen = m_clock;
 
         MsgType msgType;
         BinaryReader reader;
@@ -248,26 +240,30 @@ public class SocketsUDPServer : MonoBehaviour
 
         switch (msgType)
         {
-            case MsgType.Text:
-                string text = Messages.ReadText(reader);
-                if (text != null) OnTextReceived(text, from, client);
-                else Log("[SERVER] Dropped a broken Text message from " + from);
+            case MsgType.Hello:
+                HelloDTO hello;
+                if (Messages.ReadHello(reader, out hello)) OnHello(hello, from, client);
+                else Log("[SERVER] Dropped a broken Hello message from " + from);
                 break;
-            case MsgType.Player:
-                PlayerDTO2 dto;
-                if (Messages.ReadPlayer(reader, out dto)) OnJoin(dto, from, client, time);
-                else Log("[SERVER] Dropped a broken Player message from " + from);
+            case MsgType.Ping:
+                // A player who was dropped gets no answer, and times out on its side too
+                PingDTO ping;
+                if (client != null && Messages.ReadPing(reader, out ping))
+                {
+                    client.pingMs = ping.pingMs;
+                    SendPacket(Messages.Pong(ping), from);
+                }
+                break;
+            case MsgType.Text:
+                if (client != null && Messages.ReadText(reader) == "LEAVE:") RemoveClient(client, "left");
                 break;
             case MsgType.Transform:
                 // Only players move, and only their own capsule
                 TransformDTO state;
-                if (client != null && Messages.ReadTransform(reader, out state) && state.id == client.id)
+                if (client != null && Messages.ReadTransform(reader, out state) && state.id == client.playerId)
                 {
-                    lock (m_clients)
-                    {
-                        client.state = state;
-                        client.hasState = true;
-                    }
+                    client.state = state;
+                    client.hasState = true;
                     RelayToOthers(data, client);
                 }
                 break;
@@ -277,40 +273,48 @@ public class SocketsUDPServer : MonoBehaviour
         }
     }
 
-    void OnTextReceived(string text, EndPoint from, ClientInfo client)
+    // The client repeats its Hello until it gets the answer, so it can be a copy
+    void OnHello(HelloDTO hello, EndPoint from, ClientProxy client)
     {
-        switch (text)
+        if (client == null)
         {
-            case "LEAVE:": if (client != null) RemoveClient(client, "left"); break;
-            case "PING:": break;   // lastSeen already updated
-            default: Log("[SERVER] Unknown message: " + text + " from " + from); break;
+            if (hello.version == Messages.GameVersion) hello.player.playerName = CleanName(hello.player.playerName);
+
+            string reason = RefuseReason(hello);
+            if (reason != null)
+            {
+                Log("[SERVER] Refused " + from + ": " + reason);
+                SendPacket(Messages.Refuse(reason), from);
+                return;
+            }
+
+            client = new ClientProxy { address = from, playerId = m_nextId++, data = hello.player, lastSeen = m_clock };
+            m_clients.Add(client);
+            Log("[SERVER] " + client.Name + " joined from " + from + " as player " + client.playerId);
         }
+
+        SendPacket(Messages.Welcome(new WelcomeDTO { playerId = client.playerId, name = client.Name }), from);
+        BroadcastPlayers();
     }
 
-    // The PlayerDTO2 is the join request, and only it creates a client, so a timed out player is
-    // not brought back by its pings. From a player already in the room it is an update
-    void OnJoin(PlayerDTO2 dto, EndPoint from, ClientInfo client, DateTime time)
+    // null if the player can come in
+    string RefuseReason(HelloDTO hello)
     {
-        dto.playerName = dto.playerName.Trim().Replace(",", "");   // a comma would break the PLAYERS list
-        if (dto.playerName.Length == 0) dto.playerName = "Player";
+        if (hello.version != Messages.GameVersion) return "The room uses another version of the game";
+        if (m_clients.Count >= MaxPlayers) return "The room is full (" + MaxPlayers + " players)";
+        if (FindClient(hello.player.playerName) != null) return "The name '" + hello.player.playerName + "' is already taken";
+        return null;
+    }
 
-        bool isNew = client == null;
-        lock (m_clients)
-        {
-            if (isNew)
-            {
-                client = new ClientInfo { id = m_nextId++, endPoint = from, lastSeen = time };
-                m_clients.Add(client);
-            }
-            client.name = dto.playerName;
-            client.data = dto;
-        }
+    string CleanName(string name)
+    {
+        name = name.Replace(",", "").Trim();   // a comma would break the PLAYERS list
+        if (name.Length > MaxNameLength) name = name.Substring(0, MaxNameLength).Trim();
+        if (name.Length > 0) return name;
 
-        string pokemons = Messages.PokemonNames(dto);
-        if (isNew) Log("[SERVER] " + dto.playerName + " joined from " + from);
-        Log("[SERVER] Player data from " + dto.playerName + ": level " + dto.level +
-            ", Pokemon: " + (pokemons.Length > 0 ? pokemons : "none"));
-        BroadcastPlayers();
+        int number = 1;
+        while (FindClient("Player " + number) != null) number++;
+        return "Player " + number;
     }
 
     // Everybody gets the same seed and climber list, and its own id
@@ -320,13 +324,10 @@ public class SocketsUDPServer : MonoBehaviour
         m_lastStart.seed = new System.Random().Next();
         m_lastStart.duration = duration;
         m_lastStart.climbers = new List<ClimberDTO>();
-        lock (m_clients)
+        foreach (ClientProxy c in m_clients)
         {
-            foreach (ClientInfo c in m_clients)
-            {
-                m_lastStart.climbers.Add(new ClimberDTO { id = c.id, name = c.name });
-                c.hasState = false;
-            }
+            m_lastStart.climbers.Add(new ClimberDTO { id = c.playerId, name = c.Name });
+            c.hasState = false;
         }
 
         SendGameStart();
@@ -337,23 +338,19 @@ public class SocketsUDPServer : MonoBehaviour
 
     void SendGameStart()
     {
-        List<ClientInfo> clients;
-        lock (m_clients) clients = new List<ClientInfo>(m_clients);
-
         GameStartDTO game = m_lastStart;
-        foreach (ClientInfo c in clients)
+        foreach (ClientProxy c in m_clients)
         {
-            if (!m_lastStart.climbers.Exists(climber => climber.id == c.id)) continue;
-            game.yourId = c.id;
-            SendPacket(Messages.GameStart(game), c.endPoint);
+            if (!m_lastStart.climbers.Exists(climber => climber.id == c.playerId)) continue;
+            game.yourId = c.playerId;
+            SendPacket(Messages.GameStart(game), c.address);
         }
     }
 
     public List<TransformDTO> GetStates()
     {
         List<TransformDTO> states = new List<TransformDTO>();
-        lock (m_clients)
-            foreach (ClientInfo c in m_clients) if (c.hasState) states.Add(c.state);
+        foreach (ClientProxy c in m_clients) if (c.hasState) states.Add(c.state);
         return states;
     }
 
@@ -362,101 +359,53 @@ public class SocketsUDPServer : MonoBehaviour
         BroadcastPacket(Messages.GameOver(results));
     }
 
-    void RemoveClient(ClientInfo client, string reason)
+    void RemoveClient(ClientProxy client, string reason)
     {
-        lock (m_clients) m_clients.Remove(client);
-
+        m_clients.Remove(client);
         BroadcastPlayers();
-        PlayerGone(client.name + " " + reason);
+
+        string line = client.Name + " " + reason;
+        Log("[SERVER] " + line);
+        if (OnPlayerGone != null) OnPlayerGone(line);
     }
 
     // A closed window or a crash sends no LEAVE:
     void CheckTimeouts()
     {
-        DateTime now = DateTime.UtcNow;
-        List<string> timedOut = null;
-
-        lock (m_clients)
-        {
-            // backwards because we remove while looping
-            for (int i = m_clients.Count - 1; i >= 0; i--)
-            {
-                if ((now - m_clients[i].lastSeen).TotalSeconds < clientTimeout) continue;
-
-                if (timedOut == null) timedOut = new List<string>();
-                timedOut.Add(m_clients[i].name);
-                m_clients.RemoveAt(i);
-            }
-        }
-
-        if (timedOut == null) return;
-
-        BroadcastPlayers();
-        foreach (string name in timedOut) PlayerGone(name + " timed out");
+        // backwards because we remove while looping
+        for (int i = m_clients.Count - 1; i >= 0; i--)
+            if (m_clock - m_clients[i].lastSeen > clientTimeout) RemoveClient(m_clients[i], "timed out");
     }
 
-    void PlayerGone(string line)
+    ClientProxy FindClient(EndPoint address)
     {
-        Log("[SERVER] " + line);
-        if (OnPlayerGone != null) OnPlayerGone(line);
+        return m_clients.Find(c => c.address.Equals(address));
     }
 
-    // Call it with m_clients locked
-    ClientInfo FindClient(EndPoint endPoint)
+    ClientProxy FindClient(string name)
     {
-        foreach (ClientInfo c in m_clients)
-            if (c.endPoint.Equals(endPoint)) return c;
-        return null;
+        return m_clients.Find(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
     }
 
     public string[] GetPlayerNames()
     {
-        lock (m_clients)
-        {
-            string[] names = new string[m_clients.Count];
-            for (int i = 0; i < names.Length; i++) names[i] = m_clients[i].name;
-            return names;
-        }
+        return m_clients.ConvertAll(c => c.Name).ToArray();
     }
 
     // Everybody's data goes before the list, so the clients have it when the list arrives
     void BroadcastPlayers()
     {
-        List<PlayerDTO2> players = new List<PlayerDTO2>();
-        lock (m_clients)
-            foreach (ClientInfo c in m_clients) players.Add(c.data);
-
-        List<string> names = new List<string>();
-        foreach (PlayerDTO2 p in players)
-        {
-            BroadcastPacket(Messages.Player(p));
-            names.Add(p.playerName);
-        }
-        Broadcast("PLAYERS:" + string.Join(",", names));
+        foreach (ClientProxy c in m_clients) BroadcastPacket(Messages.Player(c.data));
+        BroadcastPacket(Messages.Text("PLAYERS:" + string.Join(",", GetPlayerNames())));
     }
 
-    void Broadcast(string text)
+    void RelayToOthers(byte[] packet, ClientProxy sender)
     {
-        BroadcastPacket(Messages.Text(text));
+        foreach (ClientProxy c in m_clients) if (c != sender) SendPacket(packet, c.address);
     }
 
-    void RelayToOthers(byte[] packet, ClientInfo sender)
-    {
-        List<EndPoint> targets = new List<EndPoint>();
-        lock (m_clients)
-            foreach (ClientInfo c in m_clients) if (c != sender) targets.Add(c.endPoint);
-        foreach (EndPoint target in targets) SendPacket(packet, target);
-    }
-
-    // Copy inside the lock, send outside it
     void BroadcastPacket(byte[] packet)
     {
-        EndPoint[] targets;
-        lock (m_clients)
-        {
-            targets = new EndPoint[m_clients.Count];
-            for (int i = 0; i < targets.Length; i++) targets[i] = m_clients[i].endPoint;
-        }
-        foreach (EndPoint target in targets) SendPacket(packet, target);
+        foreach (ClientProxy c in m_clients) SendPacket(packet, c.address);
     }
 }

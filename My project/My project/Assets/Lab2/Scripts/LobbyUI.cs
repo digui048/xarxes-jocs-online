@@ -72,6 +72,8 @@ public class LobbyUI : MonoBehaviour
     void Awake()
     {
         tcpClient.OnChatMessageReceived += OnChatMessageReceived;
+        udpClient.OnWelcome += OnWelcome;
+        udpClient.OnPingMeasured += OnPingMeasured;
         udpClient.OnPlayersUpdated += OnPlayersUpdated;
         udpClient.OnGameStarted += OnGameStarted;
         udpServer.OnPlayerGone += tcpServer.Announce;
@@ -96,6 +98,8 @@ public class LobbyUI : MonoBehaviour
         if (udpServer != null) udpServer.OnPlayerGone -= tcpServer.Announce;
         if (udpClient != null)
         {
+            udpClient.OnWelcome -= OnWelcome;
+            udpClient.OnPingMeasured -= OnPingMeasured;
             udpClient.OnPlayersUpdated -= OnPlayersUpdated;
             udpClient.OnGameStarted -= OnGameStarted;
         }
@@ -108,7 +112,7 @@ public class LobbyUI : MonoBehaviour
             // Without this timeout UDP would keep trying to join forever
             m_connectTimer += Time.unscaledDeltaTime;
 
-            if (!udpClient.IsRunning) BackToMenu("Could not connect to the server");
+            if (!udpClient.IsRunning) BackToMenu(udpClient.RefuseReason ?? "Could not connect to the server");
             else if (m_connectTimer > ConnectTimeout) BackToMenu("The server did not answer");
         }
         else if (m_state == State.InRoom)
@@ -145,7 +149,8 @@ public class LobbyUI : MonoBehaviour
 
         m_state = State.StartingServer;
         SetStatus("Starting the server on port " + port + "...");
-        StartCoroutine(JoinOwnServer(ReadName(hostNameInput, "Host"), port, level, team));
+        string playerName = hostNameInput.text.Trim();
+        StartCoroutine(JoinOwnServer(playerName.Length > 0 ? playerName : "Host", port, level, team));
     }
 
     public void JoinGame()
@@ -170,7 +175,7 @@ public class LobbyUI : MonoBehaviour
         }
 
         m_hosting = false;
-        StartClient(ip, port, ReadName(playerNameInput, "Player"), level, team);
+        StartClient(ip, port, playerNameInput.text.Trim(), level, team);
     }
 
     public void SendChat()
@@ -223,11 +228,6 @@ public class LobbyUI : MonoBehaviour
         udpClient.pokemons = team;
         udpClient.StartNetwork();
 
-        tcpClient.serverIp = ip;
-        tcpClient.port = port;
-        tcpClient.userName = playerName;
-        tcpClient.StartNetwork();
-
         m_roomTitle = (m_hosting ? "Hosting on " + GetLocalIp() : "Connected to " + ip) + ":" + port;
 
         m_connectTimer = 0f;
@@ -251,11 +251,24 @@ public class LobbyUI : MonoBehaviour
         m_hosting = false;
     }
 
+    void OnWelcome(WelcomeDTO welcome)
+    {
+        if (m_state != State.Connecting) return;
+
+        tcpClient.serverIp = udpClient.serverIp;
+        tcpClient.port = udpClient.port;
+        tcpClient.userName = welcome.name;
+        tcpClient.StartNetwork();
+        ShowWaitingRoom();
+    }
+
+    void OnPingMeasured(int ms)
+    {
+        if (m_state == State.InRoom) roomTitleText.text = m_roomTitle + "   -   ping " + ms + " ms";
+    }
+
     void OnPlayersUpdated(List<string> players)
     {
-        // The first list means the server accepted the join
-        if (m_state == State.Connecting && players.Count > 0) ShowWaitingRoom();
-
         if (m_state == State.InRoom)
             playerListText.text = FormatPlayers(players);
     }
@@ -362,12 +375,6 @@ public class LobbyUI : MonoBehaviour
 
         SetStatus("The level has to be a number between 1 and 100");
         return false;
-    }
-
-    static string ReadName(TMP_InputField input, string fallback)
-    {
-        string name = input.text.Trim();
-        return name.Length > 0 ? name : fallback;
     }
 
     // Connect() on a UDP socket sends nothing, it only picks the interface the system would use

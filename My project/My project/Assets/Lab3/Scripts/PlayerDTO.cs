@@ -30,4 +30,9 @@ public enum MsgType : byte
     Transform = 3,
     GameStart = 4,
     GameOver = 5,
+    Hello = 7,
+    Welcome = 8,
+    Refuse = 9,
+    Ping = 10,
+    Pong = 11,
 }

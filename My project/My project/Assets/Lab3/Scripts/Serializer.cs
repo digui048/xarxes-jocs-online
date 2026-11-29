@@ -174,6 +174,74 @@ public static class Serializer
         return dto;
     }
 
+    public static byte[] Serialize(HelloDTO dto)
+    {
+        MemoryStream stream = new MemoryStream();
+        BinaryWriter writer = new BinaryWriter(stream);
+
+        writer.Write(dto.version);
+        writer.Write(Serialize(dto.player));
+
+        return stream.ToArray();
+    }
+
+    // Another version can have other fields, so only its number is read
+    public static HelloDTO DeserializeHello(byte[] data)
+    {
+        BinaryReader reader = new BinaryReader(new MemoryStream(data));
+        HelloDTO dto = new HelloDTO();
+
+        dto.version = reader.ReadInt32();
+        if (dto.version == Messages.GameVersion)
+            dto.player = DeserializePlayerDTO2(reader.ReadBytes(data.Length - sizeof(int)));
+
+        return dto;
+    }
+
+    public static byte[] Serialize(WelcomeDTO dto)
+    {
+        MemoryStream stream = new MemoryStream();
+        BinaryWriter writer = new BinaryWriter(stream);
+
+        writer.Write(dto.playerId);
+        writer.Write(dto.name);
+
+        return stream.ToArray();
+    }
+
+    public static WelcomeDTO DeserializeWelcome(byte[] data)
+    {
+        BinaryReader reader = new BinaryReader(new MemoryStream(data));
+        WelcomeDTO dto = new WelcomeDTO();
+
+        dto.playerId = reader.ReadInt32();
+        dto.name = reader.ReadString();
+
+        return dto;
+    }
+
+    public static byte[] Serialize(PingDTO dto)
+    {
+        MemoryStream stream = new MemoryStream();
+        BinaryWriter writer = new BinaryWriter(stream);
+
+        writer.Write(dto.time);
+        writer.Write(dto.pingMs);
+
+        return stream.ToArray();
+    }
+
+    public static PingDTO DeserializePing(byte[] data)
+    {
+        BinaryReader reader = new BinaryReader(new MemoryStream(data));
+        PingDTO dto = new PingDTO();
+
+        dto.time = reader.ReadInt32();
+        dto.pingMs = reader.ReadInt32();
+
+        return dto;
+    }
+
     public static byte[] ToJson(PlayerDTO2 dto)
     {
         return Encoding.UTF8.GetBytes(JsonUtility.ToJson(dto)); ;

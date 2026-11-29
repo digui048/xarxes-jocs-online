@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
 using UnityEngine;
+using Debug = UnityEngine.Debug;
 
 public class SocketsUDPClient : MonoBehaviour
 {
@@ -17,12 +19,18 @@ public class SocketsUDPClient : MonoBehaviour
     public int level = 1;
     public List<Pokemon> pokemons = new List<Pokemon> { new Pokemon { name = "Pikachu" }, new Pokemon { name = "Charmander" } };
 
-    const float PingInterval = 1f;   // seconds
+    const float PingInterval = 1f;    // seconds
+    const float ServerTimeout = 5f;   // seconds of silence before the server counts as gone
+    const float MaxClockStep = 0.5f;  // seconds
 
     public List<string> CurrentPlayers { get; } = new List<string>();
     public Dictionary<string, PlayerDTO2> PlayerData { get; } = new Dictionary<string, PlayerDTO2>();
     public GameStartDTO CurrentGame { get; private set; }
+    public int PingMs { get; private set; }
+    public string RefuseReason { get; private set; }   // null if the server did not refuse us
 
+    public event Action<WelcomeDTO> OnWelcome;
+    public event Action<int> OnPingMeasured;
     public event Action<List<string>> OnPlayersUpdated;
     public event Action<GameStartDTO> OnGameStarted;
     public event Action<TransformDTO> OnTransformReceived;
@@ -30,14 +38,22 @@ public class SocketsUDPClient : MonoBehaviour
 
     const int MaxPacketSize = 64 * 1024;
 
+    // time: when it arrived, taken on the network thread
+    struct Packet { public byte[] data; public int time; }
+
+    static readonly Stopwatch s_watch = Stopwatch.StartNew();
+
     Socket m_socket;
     EndPoint m_serverEndPoint;
     readonly List<Thread> m_threads = new List<Thread>();
-    readonly ConcurrentQueue<byte[]> m_inbox = new ConcurrentQueue<byte[]>();
+    readonly ConcurrentQueue<Packet> m_inbox = new ConcurrentQueue<Packet>();
     readonly List<string> m_log = new List<string>();
     volatile bool m_running;
     volatile bool m_sessionOver;
-    bool m_joined;
+    bool m_welcomed;
+    bool m_hasPlayers;
+    float m_clock;
+    float m_lastHeard;
     float m_pingTimer;
 
     public bool IsRunning { get { return m_running; } }
@@ -52,10 +68,18 @@ public class SocketsUDPClient : MonoBehaviour
     public void StartNetwork()
     {
         if (m_running) return;
+
+        Packet old;
+        while (m_inbox.TryDequeue(out old)) { }
+
         m_running = true;
         m_sessionOver = false;
-        m_joined = false;
-        m_pingTimer = 0f;
+        m_welcomed = false;
+        m_hasPlayers = false;
+        m_serverEndPoint = null;
+        m_pingTimer = PingInterval;   // the first Hello goes out at once
+        PingMs = 0;
+        RefuseReason = null;
 
         CurrentPlayers.Clear();
         PlayerData.Clear();
@@ -78,7 +102,6 @@ public class SocketsUDPClient : MonoBehaviour
         lock (m_threads) { threads = m_threads.ToArray(); m_threads.Clear(); }
         foreach (Thread t in threads) if (t != Thread.CurrentThread) t.Join(500);
 
-        m_joined = false;
         CurrentPlayers.Clear();
         PlayerData.Clear();
         Log("[CLIENT] Stopped");
@@ -88,16 +111,24 @@ public class SocketsUDPClient : MonoBehaviour
 
     void Update()
     {
-        byte[] data;
-        while (m_inbox.TryDequeue(out data))
-            OnPacketReceived(data);
+        // If our own window freezes the server cannot be heard, so that time does not count as silence
+        m_clock += Mathf.Min(Time.unscaledDeltaTime, MaxClockStep);
 
-        // The receive loop ended by itself, usually because no server is listening
+        Packet packet;
+        while (m_running && m_inbox.TryDequeue(out packet))
+            OnPacketReceived(packet.data, packet.time);
+
+        if (m_running && m_welcomed && m_clock - m_lastHeard > ServerTimeout)
+        {
+            Log("[CLIENT] The server has been silent for " + ServerTimeout + " s");
+            m_sessionOver = true;
+        }
+
+        // Refused, timed out, or the receive loop ended by itself
         if (m_sessionOver)
         {
             Disconnect();
             m_sessionOver = false;
-            if (OnPlayersUpdated != null) OnPlayersUpdated(CurrentPlayers);
         }
 
         if (m_running) Heartbeat();
@@ -105,13 +136,20 @@ public class SocketsUDPClient : MonoBehaviour
 
     void Heartbeat()
     {
+        if (m_serverEndPoint == null) return;
+
         m_pingTimer += Time.unscaledDeltaTime;   // unscaled so timeScale 0 does not stop the pings
         if (m_pingTimer < PingInterval) return;
         m_pingTimer = 0f;
 
-        // The PlayerDTO2 can be lost too, so it is repeated until the first PLAYERS arrives
-        if (m_joined) SendString("PING:");
-        else SendJoin();
+        // Any of the answers can be lost, so the Hello is repeated until both have arrived
+        if (m_welcomed && m_hasPlayers) SendPacket(Messages.Ping(new PingDTO { time = Now(), pingMs = PingMs }));
+        else SendPacket(Messages.Hello(new HelloDTO { version = Messages.GameVersion, player = MyData() }));
+    }
+
+    static int Now()
+    {
+        return (int)s_watch.ElapsedMilliseconds;
     }
 
     void ClientThread()
@@ -129,7 +167,6 @@ public class SocketsUDPClient : MonoBehaviour
         Log("[CLIENT] Ready, server is " + m_serverEndPoint);
 
         Socket socket = m_socket;
-        OnStarted();
         ReceiveLoop();
 
         // The loop ended by itself, not because of Disconnect()
@@ -180,17 +217,19 @@ public class SocketsUDPClient : MonoBehaviour
                 return;
             }
             catch (ObjectDisposedException) { return; }
-            if (received == 0) continue;
+            if (received == 0 || !from.Equals(m_serverEndPoint)) continue;
 
             byte[] payload = new byte[received];
             Array.Copy(buffer, payload, received);
 
-            m_inbox.Enqueue(payload);
+            m_inbox.Enqueue(new Packet { data = payload, time = Now() });
         }
     }
 
-    void OnPacketReceived(byte[] data)
+    void OnPacketReceived(byte[] data, int time)
     {
+        m_lastHeard = m_clock;
+
         MsgType msgType;
         BinaryReader reader;
         if (!Messages.Open(data, out msgType, out reader))
@@ -205,6 +244,20 @@ public class SocketsUDPClient : MonoBehaviour
                 string text = Messages.ReadText(reader);
                 if (text != null) OnTextReceived(text);
                 else Log("[CLIENT] Dropped a broken Text message");
+                break;
+            case MsgType.Welcome:
+                WelcomeDTO welcome;
+                if (Messages.ReadWelcome(reader, out welcome)) OnWelcomed(welcome);
+                else Log("[CLIENT] Dropped a broken Welcome message");
+                break;
+            case MsgType.Refuse:
+                string reason = Messages.ReadText(reader);
+                if (reason != null && !m_welcomed) OnRefused(reason);
+                break;
+            case MsgType.Pong:
+                PingDTO pong;
+                if (Messages.ReadPing(reader, out pong)) OnPong(time - pong.time);
+                else Log("[CLIENT] Dropped a broken Pong message");
                 break;
             case MsgType.Player:
                 PlayerDTO2 dto;
@@ -232,6 +285,28 @@ public class SocketsUDPClient : MonoBehaviour
         }
     }
 
+    void OnWelcomed(WelcomeDTO welcome)
+    {
+        if (m_welcomed) return;   // every repeated Hello is answered
+
+        m_welcomed = true;
+        Log("[CLIENT] Welcome, I am player " + welcome.playerId + ", " + welcome.name);
+        if (OnWelcome != null) OnWelcome(welcome);
+    }
+
+    void OnRefused(string reason)
+    {
+        Log("[CLIENT] Refused: " + reason);
+        RefuseReason = reason;
+        m_sessionOver = true;
+    }
+
+    void OnPong(int ms)
+    {
+        PingMs = ms;
+        if (OnPingMeasured != null) OnPingMeasured(ms);
+    }
+
     void OnGameStart(GameStartDTO game)
     {
         // The server sends every GameStart more than once
@@ -256,7 +331,7 @@ public class SocketsUDPClient : MonoBehaviour
             foreach (string name in PlayerData.Keys) if (!CurrentPlayers.Contains(name)) gone.Add(name);
             foreach (string name in gone) PlayerData.Remove(name);
 
-            m_joined = true;   // only players receive the list
+            m_hasPlayers = true;
 
             Log("[CLIENT] Players: " + names);
             if (OnPlayersUpdated != null) OnPlayersUpdated(CurrentPlayers);
@@ -329,22 +404,13 @@ public class SocketsUDPClient : MonoBehaviour
     Socket StartClient()
     {
         Socket socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        socket.Bind(new IPEndPoint(IPAddress.Any, 0));   // any free port, so it can receive before sending
         return socket;
     }
 
     EndPoint ServerEndPoint()
     {
         return new IPEndPoint(IPAddress.Parse(serverIp), port);
-    }
-
-    void OnStarted()
-    {
-        SendJoin();
-    }
-
-    void SendJoin()
-    {
-        SendPacket(Messages.Player(MyData()));
     }
 
     PlayerDTO2 MyData()
@@ -360,11 +426,11 @@ public class SocketsUDPClient : MonoBehaviour
 
     int SendRaw(Socket socket, byte[] data, EndPoint to)
     {
-        return socket.SendTo(data,to);
+        return socket.SendTo(data, to);
     }
 
     int ReceiveRaw(Socket socket, byte[] buffer, ref EndPoint from)
     {
-        return socket.ReceiveFrom(buffer,ref from);
+        return socket.ReceiveFrom(buffer, ref from);
     }
 }

@@ -5,15 +5,36 @@ using System.IO;
 // Every packet: one MsgType byte, then the content
 public static class Messages
 {
+    public const int GameVersion = 4;   // one more every time the messages change
+
     public static byte[] Text(string text)
     {
-        MemoryStream stream = new MemoryStream();
-        BinaryWriter writer = new BinaryWriter(stream);
+        return WrapText(MsgType.Text, text);
+    }
 
-        writer.Write((byte)MsgType.Text);
-        writer.Write(text);
+    public static byte[] Hello(HelloDTO dto)
+    {
+        return Wrap(MsgType.Hello, Serializer.Serialize(dto));
+    }
 
-        return stream.ToArray();
+    public static byte[] Welcome(WelcomeDTO dto)
+    {
+        return Wrap(MsgType.Welcome, Serializer.Serialize(dto));
+    }
+
+    public static byte[] Refuse(string reason)
+    {
+        return WrapText(MsgType.Refuse, reason);
+    }
+
+    public static byte[] Ping(PingDTO dto)
+    {
+        return Wrap(MsgType.Ping, Serializer.Serialize(dto));
+    }
+
+    public static byte[] Pong(PingDTO dto)
+    {
+        return Wrap(MsgType.Pong, Serializer.Serialize(dto));
     }
 
     public static byte[] Player(PlayerDTO2 dto)
@@ -59,6 +80,21 @@ public static class Messages
         catch (FormatException) { return null; }
     }
 
+    public static bool ReadHello(BinaryReader reader, out HelloDTO dto)
+    {
+        return Read(reader, Serializer.DeserializeHello, out dto);
+    }
+
+    public static bool ReadWelcome(BinaryReader reader, out WelcomeDTO dto)
+    {
+        return Read(reader, Serializer.DeserializeWelcome, out dto);
+    }
+
+    public static bool ReadPing(BinaryReader reader, out PingDTO dto)
+    {
+        return Read(reader, Serializer.DeserializePing, out dto);
+    }
+
     public static bool ReadPlayer(BinaryReader reader, out PlayerDTO2 dto)
     {
         return Read(reader, Serializer.DeserializePlayerDTO2, out dto);
@@ -84,6 +120,17 @@ public static class Messages
         List<string> names = new List<string>();
         foreach (Pokemon p in dto.ownedPokemons) names.Add(p.name);
         return string.Join(", ", names);
+    }
+
+    static byte[] WrapText(MsgType type, string text)
+    {
+        MemoryStream stream = new MemoryStream();
+        BinaryWriter writer = new BinaryWriter(stream);
+
+        writer.Write((byte)type);
+        writer.Write(text);
+
+        return stream.ToArray();
     }
 
     static byte[] Wrap(MsgType type, byte[] content)
