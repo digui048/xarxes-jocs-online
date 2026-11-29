@@ -17,16 +17,13 @@ public class SocketsUDPClient : MonoBehaviour
     public int level = 1;
     public List<Pokemon> pokemons = new List<Pokemon> { new Pokemon { name = "Pikachu" }, new Pokemon { name = "Charmander" } };
 
-    const int MaxChatLines = 100;
     const float PingInterval = 1f;   // seconds
 
     public List<string> CurrentPlayers { get; } = new List<string>();
-    public List<string> ChatHistory { get; } = new List<string>();
     public Dictionary<string, PlayerDTO2> PlayerData { get; } = new Dictionary<string, PlayerDTO2>();
     public GameStartDTO CurrentGame { get; private set; }
 
     public event Action<List<string>> OnPlayersUpdated;
-    public event Action<string> OnChatMessageReceived;
     public event Action<GameStartDTO> OnGameStarted;
     public event Action<TransformDTO> OnTransformReceived;
     public event Action<GameOverDTO> OnGameOver;
@@ -42,7 +39,6 @@ public class SocketsUDPClient : MonoBehaviour
     volatile bool m_sessionOver;
     bool m_joined;
     float m_pingTimer;
-    string m_chatInput = "";
 
     public bool IsRunning { get { return m_running; } }
 
@@ -62,7 +58,6 @@ public class SocketsUDPClient : MonoBehaviour
         m_pingTimer = 0f;
 
         CurrentPlayers.Clear();
-        ChatHistory.Clear();
         PlayerData.Clear();
         CurrentGame = new GameStartDTO();
 
@@ -158,16 +153,9 @@ public class SocketsUDPClient : MonoBehaviour
         SendPacket(Messages.Text(text));
     }
 
-    // The server sends the line back to everybody, so it is not added to ChatHistory here
     public void SendTransform(TransformDTO state)
     {
         SendPacket(Messages.Transform(state));
-    }
-
-    public void SendChatMessage(string msg)
-    {
-        if (string.IsNullOrWhiteSpace(msg)) return;
-        SendString("CHAT:" + msg);
     }
 
     void ReceiveLoop()
@@ -273,16 +261,6 @@ public class SocketsUDPClient : MonoBehaviour
             Log("[CLIENT] Players: " + names);
             if (OnPlayersUpdated != null) OnPlayersUpdated(CurrentPlayers);
         }
-        else if (text.StartsWith("CHAT:", StringComparison.Ordinal))
-        {
-            string line = text.Substring("CHAT:".Length);
-
-            ChatHistory.Add(line);
-            if (ChatHistory.Count > MaxChatLines) ChatHistory.RemoveAt(0);
-
-            Log("[CLIENT] " + line);
-            if (OnChatMessageReceived != null) OnChatMessageReceived(line);
-        }
         else
         {
             Log("[CLIENT] Received: " + text);
@@ -339,19 +317,7 @@ public class SocketsUDPClient : MonoBehaviour
         else if (GUILayout.Button("Leave", GUILayout.Width(110))) Disconnect();
         GUILayout.EndHorizontal();
 
-        if (running)
-        {
-            GUILayout.Label("Players: " + string.Join(", ", CurrentPlayers));
-
-            GUILayout.BeginHorizontal();
-            m_chatInput = GUILayout.TextField(m_chatInput, GUILayout.Width(300));
-            if (GUILayout.Button("Send", GUILayout.Width(60)))
-            {
-                SendChatMessage(m_chatInput);
-                m_chatInput = "";
-            }
-            GUILayout.EndHorizontal();
-        }
+        if (running) GUILayout.Label("Players: " + string.Join(", ", CurrentPlayers));
 
         lock (m_log)
             for (int i = Mathf.Max(0, m_log.Count - 18); i < m_log.Count; i++)

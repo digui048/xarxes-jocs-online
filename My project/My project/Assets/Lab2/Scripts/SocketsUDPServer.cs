@@ -47,6 +47,8 @@ public class SocketsUDPServer : MonoBehaviour
 
     public bool IsRunning { get { return m_running; } }
     public bool IsListening { get { return m_running && m_listening; } }
+    public event Action<string> OnPlayerGone;   // "Anna left", "Anna timed out"
+
     public int ClientCount { get { lock (m_clients) return m_clients.Count; } }
 
     void Start()
@@ -248,7 +250,7 @@ public class SocketsUDPServer : MonoBehaviour
         {
             case MsgType.Text:
                 string text = Messages.ReadText(reader);
-                if (text != null) OnTextReceived(text, from, client, time);
+                if (text != null) OnTextReceived(text, from, client);
                 else Log("[SERVER] Dropped a broken Text message from " + from);
                 break;
             case MsgType.Player:
@@ -275,18 +277,12 @@ public class SocketsUDPServer : MonoBehaviour
         }
     }
 
-    void OnTextReceived(string text, EndPoint from, ClientInfo client, DateTime time)
+    void OnTextReceived(string text, EndPoint from, ClientInfo client)
     {
-        // A chat line can contain ':' too, so split on the first one
-        int separator = text.IndexOf(':');
-        string type = separator < 0 ? text : text.Substring(0, separator);
-        string content = separator < 0 ? "" : text.Substring(separator + 1);
-
-        switch (type)
+        switch (text)
         {
-            case "CHAT": if (client != null) OnChat(content, client); break;
-            case "LEAVE": if (client != null) RemoveClient(client, "left"); break;
-            case "PING": break;   // lastSeen already updated
+            case "LEAVE:": if (client != null) RemoveClient(client, "left"); break;
+            case "PING:": break;   // lastSeen already updated
             default: Log("[SERVER] Unknown message: " + text + " from " + from); break;
         }
     }
@@ -366,21 +362,12 @@ public class SocketsUDPServer : MonoBehaviour
         BroadcastPacket(Messages.GameOver(results));
     }
 
-    void OnChat(string message, ClientInfo client)
-    {
-        if (message.Trim().Length == 0) return;
-
-        Log("[SERVER] " + client.name + ": " + message);
-        Broadcast("CHAT:" + client.name + ": " + message);
-    }
-
     void RemoveClient(ClientInfo client, string reason)
     {
         lock (m_clients) m_clients.Remove(client);
 
-        Log("[SERVER] " + client.name + " " + reason);
         BroadcastPlayers();
-        Broadcast("CHAT:" + client.name + " " + reason);
+        PlayerGone(client.name + " " + reason);
     }
 
     // A closed window or a crash sends no LEAVE:
@@ -405,11 +392,13 @@ public class SocketsUDPServer : MonoBehaviour
         if (timedOut == null) return;
 
         BroadcastPlayers();
-        foreach (string name in timedOut)
-        {
-            Log("[SERVER] " + name + " timed out");
-            Broadcast("CHAT:" + name + " timed out");
-        }
+        foreach (string name in timedOut) PlayerGone(name + " timed out");
+    }
+
+    void PlayerGone(string line)
+    {
+        Log("[SERVER] " + line);
+        if (OnPlayerGone != null) OnPlayerGone(line);
     }
 
     // Call it with m_clients locked

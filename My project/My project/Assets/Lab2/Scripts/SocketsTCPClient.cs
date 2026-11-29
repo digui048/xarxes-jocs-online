@@ -7,6 +7,7 @@ using System.Net.Sockets;
 using System.Threading;
 using UnityEngine;
 
+// The chat of the room. Joining, the player list and the game are in SocketsUDPClient
 public class SocketsTCPClient : MonoBehaviour
 {
     public string serverIp = "127.0.0.1";
@@ -14,16 +15,11 @@ public class SocketsTCPClient : MonoBehaviour
     public string userName = "Player";
     public bool autoStart = true;
     public bool showDebugView = true;
-    public int level = 1;
-    public List<Pokemon> pokemons = new List<Pokemon> { new Pokemon { name = "Pikachu" }, new Pokemon { name = "Charmander" } };
 
     const int MaxChatLines = 100;
 
-    public List<string> CurrentPlayers { get; } = new List<string>();
     public List<string> ChatHistory { get; } = new List<string>();
-    public Dictionary<string, PlayerDTO2> PlayerData { get; } = new Dictionary<string, PlayerDTO2>();
 
-    public event Action<List<string>> OnPlayersUpdated;
     public event Action<string> OnChatMessageReceived;
 
     const int MaxPacketSize = 64 * 1024;
@@ -38,6 +34,7 @@ public class SocketsTCPClient : MonoBehaviour
     string m_chatInput = "";
 
     public bool IsRunning { get { return m_running; } }
+    public bool IsConnected { get { return m_running && m_connection != null; } }
 
     void Start()
     {
@@ -52,9 +49,7 @@ public class SocketsTCPClient : MonoBehaviour
         m_running = true;
         m_sessionOver = false;
 
-        CurrentPlayers.Clear();
         ChatHistory.Clear();
-        PlayerData.Clear();
 
         // An older thread still stuck in Connect() can tell it is not the current one
         int session = ++m_session;
@@ -67,16 +62,12 @@ public class SocketsTCPClient : MonoBehaviour
         if (!m_running) return;
         m_running = false;
 
-        if (!m_sessionOver && m_connection != null && m_connection.Connected) SendString("LEAVE:");
-
         CloseSocket(m_connection); m_connection = null;
 
         Thread[] threads;
         lock (m_threads) { threads = m_threads.ToArray(); m_threads.Clear(); }
         foreach (Thread t in threads) if (t != Thread.CurrentThread) t.Join(500);
 
-        CurrentPlayers.Clear();
-        PlayerData.Clear();
         Log("[CLIENT] Disconnected");
     }
 
@@ -93,7 +84,6 @@ public class SocketsTCPClient : MonoBehaviour
         {
             Disconnect();
             m_sessionOver = false;
-            if (OnPlayersUpdated != null) OnPlayersUpdated(CurrentPlayers);
         }
     }
 
@@ -210,42 +200,14 @@ public class SocketsTCPClient : MonoBehaviour
             return;
         }
 
-        switch (msgType)
-        {
-            case MsgType.Text:
-                string text = Messages.ReadText(reader);
-                if (text != null) OnTextReceived(text);
-                else Log("[CLIENT] Dropped a broken Text message");
-                break;
-            case MsgType.Player:
-                PlayerDTO2 dto;
-                if (Messages.ReadPlayer(reader, out dto)) PlayerData[dto.playerName] = dto;
-                else Log("[CLIENT] Dropped a broken Player message");
-                break;
-            default:
-                Log("[CLIENT] Unexpected " + msgType + " message, dropped");
-                break;
-        }
+        string text = msgType == MsgType.Text ? Messages.ReadText(reader) : null;
+        if (text != null) OnTextReceived(text);
+        else Log("[CLIENT] Dropped a " + msgType + " message");
     }
 
     void OnTextReceived(string text)
     {
-        if (text.StartsWith("PLAYERS:", StringComparison.Ordinal))
-        {
-            string names = text.Substring("PLAYERS:".Length);
-
-            CurrentPlayers.Clear();
-            if (names.Length > 0) CurrentPlayers.AddRange(names.Split(','));   // "" would give one empty name
-
-            // Forget the data of players that are not in the room any more
-            List<string> gone = new List<string>();
-            foreach (string name in PlayerData.Keys) if (!CurrentPlayers.Contains(name)) gone.Add(name);
-            foreach (string name in gone) PlayerData.Remove(name);
-
-            Log("[CLIENT] Players: " + names);
-            if (OnPlayersUpdated != null) OnPlayersUpdated(CurrentPlayers);
-        }
-        else if (text.StartsWith("CHAT:", StringComparison.Ordinal))
+        if (text.StartsWith("CHAT:", StringComparison.Ordinal))
         {
             string line = text.Substring("CHAT:".Length);
 
@@ -301,7 +263,7 @@ public class SocketsTCPClient : MonoBehaviour
         if (!showDebugView) return;
 
         GUILayout.BeginArea(new Rect(10, 10, Screen.width - 20, Screen.height - 20));
-        GUILayout.Label("TCP CLIENT   port " + port + "   name " + userName);
+        GUILayout.Label("TCP CHAT CLIENT   port " + port + "   name " + userName);
 
         // Read once so the layout does not change in the middle of OnGUI
         bool running = m_running;
@@ -320,8 +282,6 @@ public class SocketsTCPClient : MonoBehaviour
 
         if (running)
         {
-            GUILayout.Label("Players: " + string.Join(", ", CurrentPlayers));
-
             GUILayout.BeginHorizontal();
             m_chatInput = GUILayout.TextField(m_chatInput, GUILayout.Width(300));
             if (GUILayout.Button("Send", GUILayout.Width(60)))
@@ -348,18 +308,7 @@ public class SocketsTCPClient : MonoBehaviour
 
     void OnConnected()
     {
-        SendPacket(Messages.Player(MyData()));
-    }
-
-    PlayerDTO2 MyData()
-    {
-        PlayerDTO2 dto = new PlayerDTO2();
-        dto.playerName = userName;
-        dto.level = level;
-        dto.ownedPokemons = new List<Pokemon>();
-        foreach (Pokemon p in pokemons)
-            if (p != null && !string.IsNullOrEmpty(p.name)) dto.ownedPokemons.Add(p);
-        return dto;
+        SendString("JOIN:" + userName);
     }
 
     int SendRaw(Socket socket, byte[] data)
@@ -369,6 +318,6 @@ public class SocketsTCPClient : MonoBehaviour
 
     int ReceiveRaw(Socket socket, byte[] buffer, int offset, int count)
     {
-        return socket.Receive(buffer, offset, count, SocketFlags.None); ;
+        return socket.Receive(buffer, offset, count, SocketFlags.None);
     }
 }

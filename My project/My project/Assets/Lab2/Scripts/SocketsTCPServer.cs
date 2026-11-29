@@ -7,6 +7,7 @@ using System.Net.Sockets;
 using System.Threading;
 using UnityEngine;
 
+// The chat of the room. Who is in the room is decided by the UDP server
 public class SocketsTCPServer : MonoBehaviour
 {
     public int port = 9050;
@@ -21,8 +22,7 @@ public class SocketsTCPServer : MonoBehaviour
 
     Socket m_listener;
     readonly List<Socket> m_clients = new List<Socket>();
-    readonly Dictionary<Socket, PlayerDTO2> m_players = new Dictionary<Socket, PlayerDTO2>();
-    readonly object m_playersLock = new object();
+    readonly Dictionary<Socket, string> m_names = new Dictionary<Socket, string>();
     readonly List<Thread> m_threads = new List<Thread>();
     readonly ConcurrentQueue<Packet> m_inbox = new ConcurrentQueue<Packet>();
     readonly List<string> m_log = new List<string>();
@@ -31,7 +31,6 @@ public class SocketsTCPServer : MonoBehaviour
 
     public bool IsRunning { get { return m_running; } }
     public bool IsListening { get { return m_running && m_listening; } }
-    public int PlayerCount { get { lock (m_playersLock) return m_players.Count; } }
 
     void Start()
     {
@@ -58,7 +57,7 @@ public class SocketsTCPServer : MonoBehaviour
         lock (m_clients) { clients = m_clients.ToArray(); m_clients.Clear(); }
         foreach (Socket c in clients) CloseSocket(c);
 
-        lock (m_playersLock) m_players.Clear();
+        m_names.Clear();
 
         CloseSocket(m_listener); m_listener = null;
 
@@ -76,7 +75,7 @@ public class SocketsTCPServer : MonoBehaviour
         Packet packet;
         while (m_inbox.TryDequeue(out packet))
         {
-            if (packet.disconnected) RemovePlayer(packet.from);
+            if (packet.disconnected) m_names.Remove(packet.from);
             else OnPacketReceived(packet.data, packet.from);
         }
     }
@@ -117,7 +116,7 @@ public class SocketsTCPServer : MonoBehaviour
         Log("[SERVER] Client disconnected");
         CloseSocket(client);
 
-        // Queued so the player is removed on the main thread, after its last packets
+        // Queued so the name is removed on the main thread, after the last packets
         m_inbox.Enqueue(new Packet { from = client, disconnected = true });
     }
 
@@ -214,12 +213,12 @@ public class SocketsTCPServer : MonoBehaviour
         if (!showDebugView) return;
 
         GUILayout.BeginArea(new Rect(10, 10, Screen.width - 20, Screen.height - 20));
-        GUILayout.Label("TCP SERVER   port " + port + "   name " + serverName);
+        GUILayout.Label("TCP CHAT SERVER   port " + port + "   name " + serverName);
 
         if (!m_running) { if (GUILayout.Button("Start server", GUILayout.Width(110))) StartNetwork(); }
         else if (GUILayout.Button("Stop", GUILayout.Width(110))) Disconnect();
 
-        GUILayout.Label("Players (" + PlayerCount + "): " + string.Join(", ", GetPlayerNames()));
+        GUILayout.Label("Connected (" + m_names.Count + "): " + string.Join(", ", m_names.Values));
 
         lock (m_log)
             for (int i = Mathf.Max(0, m_log.Count - 18); i < m_log.Count; i++)
@@ -261,22 +260,9 @@ public class SocketsTCPServer : MonoBehaviour
             return;
         }
 
-        switch (msgType)
-        {
-            case MsgType.Text:
-                string text = Messages.ReadText(reader);
-                if (text != null) OnTextReceived(text, from);
-                else Log("[SERVER] Dropped a broken Text message");
-                break;
-            case MsgType.Player:
-                PlayerDTO2 dto;
-                if (Messages.ReadPlayer(reader, out dto)) OnJoin(dto, from);
-                else Log("[SERVER] Dropped a broken Player message");
-                break;
-            default:
-                Log("[SERVER] Unexpected " + msgType + " message, dropped");
-                break;
-        }
+        string text = msgType == MsgType.Text ? Messages.ReadText(reader) : null;
+        if (text != null) OnTextReceived(text, from);
+        else Log("[SERVER] Dropped a " + msgType + " message");
     }
 
     void OnTextReceived(string text, Socket from)
@@ -288,97 +274,32 @@ public class SocketsTCPServer : MonoBehaviour
 
         switch (type)
         {
+            case "JOIN": OnJoin(content, from); break;
             case "CHAT": OnChat(content, from); break;
-            case "LEAVE": RemovePlayer(from); break;
-            case "PING": break;   // only used by UDP
             default: Log("[SERVER] Unknown message: " + text); break;
         }
     }
 
-    // The PlayerDTO2 is the join request. From a player already in the room it is an update
-    void OnJoin(PlayerDTO2 dto, Socket from)
+    void OnJoin(string name, Socket from)
     {
-        dto.playerName = dto.playerName.Trim().Replace(",", "");   // a comma would break the PLAYERS list
-        if (dto.playerName.Length == 0) dto.playerName = "Player";
-
-        bool isNew;
-        lock (m_playersLock)
-        {
-            isNew = !m_players.ContainsKey(from);
-            m_players[from] = dto;
-        }
-
-        string pokemons = Messages.PokemonNames(dto);
-        if (isNew) Log("[SERVER] " + dto.playerName + " joined");
-        Log("[SERVER] Player data from " + dto.playerName + ": level " + dto.level +
-            ", Pokemon: " + (pokemons.Length > 0 ? pokemons : "none"));
-        BroadcastPlayers();
+        name = name.Trim();
+        m_names[from] = name.Length > 0 ? name : "Player";
+        Log("[SERVER] " + m_names[from] + " joined the chat");
     }
 
     void OnChat(string message, Socket from)
     {
-        PlayerDTO2 player;
-        bool isPlayer;
-        lock (m_playersLock) isPlayer = m_players.TryGetValue(from, out player);
+        string name;
+        if (!m_names.TryGetValue(from, out name) || message.Trim().Length == 0) return;
 
-        if (!isPlayer || message.Trim().Length == 0) return;
-
-        Log("[SERVER] " + player.playerName + ": " + message);
-        Broadcast("CHAT:" + player.playerName + ": " + message);
+        Announce(name + ": " + message);
     }
 
-    // LEAVE: and a closed socket both end here, the second call finds nothing
-    void RemovePlayer(Socket socket)
+    // Also used for the "left" and "timed out" notices of the room
+    public void Announce(string line)
     {
-        PlayerDTO2 player;
-        bool wasPlayer;
-        lock (m_playersLock)
-        {
-            wasPlayer = m_players.TryGetValue(socket, out player);
-            if (wasPlayer) m_players.Remove(socket);
-        }
-        if (!wasPlayer) return;
-
-        Log("[SERVER] " + player.playerName + " left");
-        BroadcastPlayers();
-        Broadcast("CHAT:" + player.playerName + " left");
-    }
-
-    // In connection order, the dictionary has none
-    List<PlayerDTO2> GetPlayers()
-    {
-        Socket[] clients;
-        lock (m_clients) clients = m_clients.ToArray();
-
-        List<PlayerDTO2> players = new List<PlayerDTO2>();
-        lock (m_playersLock)
-        {
-            foreach (Socket c in clients)
-            {
-                PlayerDTO2 player;
-                if (m_players.TryGetValue(c, out player)) players.Add(player);
-            }
-        }
-        return players;
-    }
-
-    public string[] GetPlayerNames()
-    {
-        List<string> names = new List<string>();
-        foreach (PlayerDTO2 p in GetPlayers()) names.Add(p.playerName);
-        return names.ToArray();
-    }
-
-    // Everybody's data goes before the list, so the clients have it when the list arrives
-    void BroadcastPlayers()
-    {
-        List<string> names = new List<string>();
-        foreach (PlayerDTO2 p in GetPlayers())
-        {
-            BroadcastPacket(Messages.Player(p));
-            names.Add(p.playerName);
-        }
-        Broadcast("PLAYERS:" + string.Join(",", names));
+        Log("[SERVER] " + line);
+        Broadcast("CHAT:" + line);
     }
 
     void Broadcast(string text)
