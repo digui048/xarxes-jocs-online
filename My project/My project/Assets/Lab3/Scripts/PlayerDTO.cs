@@ -27,7 +27,7 @@ public enum MsgType : byte
 {
     Text = 1,
     Player = 2,
-    Transform = 3,
+    ClimberState = 3,
     GameStart = 4,
     GameOver = 5,
     Replication = 6,
@@ -36,5 +36,4 @@ public enum MsgType : byte
     Refuse = 9,
     Ping = 10,
     Pong = 11,
-    Destroy = 12,
 }

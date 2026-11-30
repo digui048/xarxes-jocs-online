@@ -22,50 +22,36 @@ public static class Serializer
         return stream.ToArray();
     }
 
-    public static byte[] Serialize(TransformDTO dto)
+    public static byte[] Serialize(ClimberStateDTO dto)
     {
         MemoryStream stream = new MemoryStream();
         BinaryWriter writer = new BinaryWriter(stream);
 
+        writer.Write(dto.sequence);
         writer.Write(dto.id);
         writer.Write(dto.x);
         writer.Write(dto.y);
         writer.Write(dto.z);
         writer.Write(dto.rotY);
+        writer.Write(dto.level);
+        writer.Write((byte)dto.action);
 
         return stream.ToArray();
     }
 
-    public static TransformDTO DeserializeTransform(byte[] data)
+    public static ClimberStateDTO DeserializeClimberState(byte[] data)
     {
         BinaryReader reader = new BinaryReader(new MemoryStream(data));
-        TransformDTO dto = new TransformDTO();
+        ClimberStateDTO dto = new ClimberStateDTO();
 
+        dto.sequence = reader.ReadInt32();
         dto.id = reader.ReadInt32();
         dto.x = reader.ReadSingle();
         dto.y = reader.ReadSingle();
         dto.z = reader.ReadSingle();
         dto.rotY = reader.ReadSingle();
-
-        return dto;
-    }
-
-    public static byte[] Serialize(DestroyDTO dto)
-    {
-        MemoryStream stream = new MemoryStream();
-        BinaryWriter writer = new BinaryWriter(stream);
-
-        writer.Write(dto.id);
-
-        return stream.ToArray();
-    }
-
-    public static DestroyDTO DeserializeDestroy(byte[] data)
-    {
-        BinaryReader reader = new BinaryReader(new MemoryStream(data));
-        DestroyDTO dto = new DestroyDTO();
-
-        dto.id = reader.ReadInt32();
+        dto.level = reader.ReadInt32();
+        dto.action = (ClimberAction)reader.ReadByte();
 
         return dto;
     }

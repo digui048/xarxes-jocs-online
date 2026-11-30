@@ -8,20 +8,18 @@ public struct ClimberDTO
     public string name;
 }
 
+// What each player tells the server about its own capsule
 [Serializable]
-public struct TransformDTO
+public struct ClimberStateDTO
 {
+    public int sequence;   // an older one that arrives later is ignored
     public int id;
     public float x;
     public float y;
     public float z;
     public float rotY;
-}
-
-[Serializable]
-public struct DestroyDTO
-{
-    public int id;
+    public int level;
+    public ClimberAction action;
 }
 
 [Serializable]

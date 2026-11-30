@@ -34,8 +34,7 @@ public class SocketsUDPClient : MonoBehaviour
     public event Action<int> OnPingMeasured;
     public event Action<List<string>> OnPlayersUpdated;
     public event Action<GameStartDTO> OnGameStarted;
-    public event Action<TransformDTO> OnTransformReceived;
-    public event Action<DestroyDTO> OnDestroyReceived;
+    public event Action<BinaryReader> OnReplication;
     public event Action<GameOverDTO> OnGameOver;
 
     const int MaxPacketSize = 64 * 1024;
@@ -206,9 +205,9 @@ public class SocketsUDPClient : MonoBehaviour
         catch (ObjectDisposedException) { }
     }
 
-    public void SendTransform(TransformDTO state)
+    public void SendState(ClimberStateDTO state)
     {
-        SendPacket(Messages.Transform(state));
+        SendPacket(Messages.ClimberState(state));
     }
 
     void ReceiveLoop()
@@ -281,15 +280,8 @@ public class SocketsUDPClient : MonoBehaviour
                 if (Messages.ReadPlayer(reader, out dto)) PlayerData[dto.playerName] = dto;
                 else Log("[CLIENT] Dropped a broken Player message");
                 break;
-            case MsgType.Transform:
-                TransformDTO state;
-                if (!Messages.ReadTransform(reader, out state)) Log("[CLIENT] Dropped a broken Transform message");
-                else if (OnTransformReceived != null) OnTransformReceived(state);
-                break;
-            case MsgType.Destroy:
-                DestroyDTO destroy;
-                if (!Messages.ReadDestroy(reader, out destroy)) Log("[CLIENT] Dropped a broken Destroy message");
-                else if (OnDestroyReceived != null) OnDestroyReceived(destroy);
+            case MsgType.Replication:
+                if (OnReplication != null) OnReplication(reader);
                 break;
             case MsgType.GameOver:
                 GameOverDTO results;

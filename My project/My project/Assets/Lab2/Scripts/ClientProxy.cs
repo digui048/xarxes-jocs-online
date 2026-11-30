@@ -9,7 +9,7 @@ public class ClientProxy
     public PlayerDTO2 data;
     public float lastSeen;     // on the server's clock
     public int pingMs;         // measured and reported by the client
-    public TransformDTO state;
+    public ClimberStateDTO state;   // the last one it sent, the server's world uses it on the next tick
     public bool hasState;
 
     public string Name { get { return data.playerName; } }

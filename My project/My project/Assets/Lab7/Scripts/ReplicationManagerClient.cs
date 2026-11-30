@@ -44,6 +44,7 @@ public class ReplicationManagerClient : MonoBehaviour
             byte type = reader.ReadByte();
             if (go == null)
             {
+                if (type >= m_prefabs.Count) throw new IOException("Unknown object type " + type);
                 go = Instantiate(m_prefabs[type]);
                 go.GetComponent<NetObject>().id = id;
                 m_linking.Register(go, id);

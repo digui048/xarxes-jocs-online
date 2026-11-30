@@ -46,8 +46,9 @@ public class SocketsUDPServer : MonoBehaviour
     public int ClientCount { get { return m_clients.Count; } }
     public IReadOnlyList<ClientProxy> Clients { get { return m_clients; } }
 
-    // It lasts as long as the server, so a new round does not reuse the IDs of the old one
+    // They last as long as the server, so a new round does not reuse the IDs or the sequence numbers
     public LinkingContext Linking { get; private set; }
+    public ReplicationManagerServer Replication { get; private set; }
 
     void Start()
     {
@@ -67,6 +68,7 @@ public class SocketsUDPServer : MonoBehaviour
         m_nextId = 1;
         m_startRepeatsLeft = 0;
         Linking = new LinkingContext();
+        Replication = new ReplicationManagerServer(Linking);
         StartThread(ServerThread);
     }
 
@@ -270,15 +272,9 @@ public class SocketsUDPServer : MonoBehaviour
             case MsgType.Text:
                 if (client != null && Messages.ReadText(reader) == "LEAVE:") RemoveClient(client, "left");
                 break;
-            case MsgType.Transform:
-                // Only players move, and only their own capsule
-                TransformDTO state;
-                if (client != null && Messages.ReadTransform(reader, out state) && state.id == client.objectId)
-                {
-                    client.state = state;
-                    client.hasState = true;
-                    RelayToOthers(data, client);
-                }
+            case MsgType.ClimberState:
+                ClimberStateDTO state;
+                if (client != null && Messages.ReadClimberState(reader, out state)) OnClimberState(state, client);
                 break;
             default:
                 Log("[SERVER] Unexpected " + msgType + " message, dropped");
@@ -308,6 +304,16 @@ public class SocketsUDPServer : MonoBehaviour
 
         SendPacket(Messages.Welcome(new WelcomeDTO { playerId = client.playerId, name = client.Name }), from);
         BroadcastPlayers();
+    }
+
+    // Only of its own capsule, and never going back to an older one
+    void OnClimberState(ClimberStateDTO state, ClientProxy client)
+    {
+        if (client.objectId == 0 || state.id != client.objectId) return;
+        if (client.hasState && state.sequence <= client.state.sequence) return;
+
+        client.state = state;
+        client.hasState = true;
     }
 
     // null if the player can come in
@@ -366,21 +372,9 @@ public class SocketsUDPServer : MonoBehaviour
         }
     }
 
-    public List<TransformDTO> GetStates()
-    {
-        List<TransformDTO> states = new List<TransformDTO>();
-        foreach (ClientProxy c in m_clients) if (c.hasState) states.Add(c.state);
-        return states;
-    }
-
     public void BroadcastGameOver(GameOverDTO results)
     {
         BroadcastPacket(Messages.GameOver(results));
-    }
-
-    public void BroadcastDestroy(int id)
-    {
-        BroadcastPacket(Messages.Destroy(new DestroyDTO { id = id }));
     }
 
     void RemoveClient(ClientProxy client, string reason)
@@ -427,12 +421,7 @@ public class SocketsUDPServer : MonoBehaviour
         BroadcastPacket(Messages.Text("PLAYERS:" + string.Join(",", GetPlayerNames())));
     }
 
-    void RelayToOthers(byte[] packet, ClientProxy sender)
-    {
-        foreach (ClientProxy c in m_clients) if (c != sender) SendPacket(packet, c.address);
-    }
-
-    void BroadcastPacket(byte[] packet)
+    public void BroadcastPacket(byte[] packet)
     {
         foreach (ClientProxy c in m_clients) SendPacket(packet, c.address);
     }

@@ -84,7 +84,7 @@ public class GameDebug : MonoBehaviour
             GameObject go = game.Linking.Find(id);
             if (go == null) continue;
 
-            Line("Object " + id, go.name + " " + go.transform.position.ToString("0.0"));
+            Line("Object " + id, "type " + go.GetComponent<NetObject>().type + ", " + go.name + " " + go.transform.position.ToString("0.0"));
             NetDebugOverlay.Label(go, id.ToString());
         }
     }
