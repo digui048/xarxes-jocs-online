@@ -30,6 +30,7 @@ public enum MsgType : byte
     Transform = 3,
     GameStart = 4,
     GameOver = 5,
+    Replication = 6,
     Hello = 7,
     Welcome = 8,
     Refuse = 9,
