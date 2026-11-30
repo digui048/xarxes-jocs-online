@@ -26,6 +26,7 @@ public class SocketsUDPClient : MonoBehaviour
     public List<string> CurrentPlayers { get; } = new List<string>();
     public Dictionary<string, PlayerDTO2> PlayerData { get; } = new Dictionary<string, PlayerDTO2>();
     public GameStartDTO CurrentGame { get; private set; }
+    public int PlayerId { get; private set; }   // the server gives it in Welcome
     public int PingMs { get; private set; }
     public string RefuseReason { get; private set; }   // null if the server did not refuse us
 
@@ -34,6 +35,7 @@ public class SocketsUDPClient : MonoBehaviour
     public event Action<List<string>> OnPlayersUpdated;
     public event Action<GameStartDTO> OnGameStarted;
     public event Action<TransformDTO> OnTransformReceived;
+    public event Action<DestroyDTO> OnDestroyReceived;
     public event Action<GameOverDTO> OnGameOver;
 
     const int MaxPacketSize = 64 * 1024;
@@ -44,6 +46,7 @@ public class SocketsUDPClient : MonoBehaviour
     static readonly Stopwatch s_watch = Stopwatch.StartNew();
 
     Socket m_socket;
+    UdpSender m_sender;
     EndPoint m_serverEndPoint;
     readonly List<Thread> m_threads = new List<Thread>();
     readonly ConcurrentQueue<Packet> m_inbox = new ConcurrentQueue<Packet>();
@@ -94,9 +97,10 @@ public class SocketsUDPClient : MonoBehaviour
         m_running = false;
 
         // No connection to close: without this the server only notices through its timeout
-        if (!m_sessionOver) SendString("LEAVE:");
+        if (!m_sessionOver) SendLeave();
 
         if (m_socket != null) { try { m_socket.Close(); } catch { } m_socket = null; }
+        m_sender = null;
 
         Thread[] threads;
         lock (m_threads) { threads = m_threads.ToArray(); m_threads.Clear(); }
@@ -132,6 +136,7 @@ public class SocketsUDPClient : MonoBehaviour
         }
 
         if (m_running) Heartbeat();
+        SendDelayed();
     }
 
     void Heartbeat()
@@ -155,6 +160,7 @@ public class SocketsUDPClient : MonoBehaviour
     void ClientThread()
     {
         m_socket = StartClient();
+        m_sender = new UdpSender(m_socket);
 
         try { m_serverEndPoint = ServerEndPoint(); }
         catch (FormatException)
@@ -175,19 +181,29 @@ public class SocketsUDPClient : MonoBehaviour
 
     public void SendPacket(byte[] payload)
     {
-        if (m_socket == null || m_serverEndPoint == null || payload == null) return;
+        if (m_sender == null || m_serverEndPoint == null || payload == null) return;
 
-        try
-        {
-            SendRaw(m_socket, payload, m_serverEndPoint);
-        }
+        try { m_sender.Send(payload, m_serverEndPoint); }
         catch (SocketException e) { Log("[CLIENT] Send failed: " + e.SocketErrorCode); }
         catch (ObjectDisposedException) { }
     }
 
-    public void SendString(string text)
+    void SendDelayed()
     {
-        SendPacket(Messages.Text(text));
+        if (m_sender == null) return;
+
+        try { m_sender.Update(); }
+        catch (SocketException e) { Log("[CLIENT] Send failed: " + e.SocketErrorCode); }
+        catch (ObjectDisposedException) { }
+    }
+
+    void SendLeave()
+    {
+        if (m_sender == null || m_serverEndPoint == null) return;
+
+        try { m_sender.SendNow(Messages.Text("LEAVE:"), m_serverEndPoint); }
+        catch (SocketException e) { Log("[CLIENT] Send failed: " + e.SocketErrorCode); }
+        catch (ObjectDisposedException) { }
     }
 
     public void SendTransform(TransformDTO state)
@@ -229,6 +245,7 @@ public class SocketsUDPClient : MonoBehaviour
     void OnPacketReceived(byte[] data, int time)
     {
         m_lastHeard = m_clock;
+        NetDebugOverlay.CountReceived(data.Length);
 
         MsgType msgType;
         BinaryReader reader;
@@ -269,6 +286,11 @@ public class SocketsUDPClient : MonoBehaviour
                 if (!Messages.ReadTransform(reader, out state)) Log("[CLIENT] Dropped a broken Transform message");
                 else if (OnTransformReceived != null) OnTransformReceived(state);
                 break;
+            case MsgType.Destroy:
+                DestroyDTO destroy;
+                if (!Messages.ReadDestroy(reader, out destroy)) Log("[CLIENT] Dropped a broken Destroy message");
+                else if (OnDestroyReceived != null) OnDestroyReceived(destroy);
+                break;
             case MsgType.GameOver:
                 GameOverDTO results;
                 if (!Messages.ReadGameOver(reader, out results)) Log("[CLIENT] Dropped a broken GameOver message");
@@ -290,6 +312,7 @@ public class SocketsUDPClient : MonoBehaviour
         if (m_welcomed) return;   // every repeated Hello is answered
 
         m_welcomed = true;
+        PlayerId = welcome.playerId;
         Log("[CLIENT] Welcome, I am player " + welcome.playerId + ", " + welcome.name);
         if (OnWelcome != null) OnWelcome(welcome);
     }
@@ -313,7 +336,7 @@ public class SocketsUDPClient : MonoBehaviour
         if (CurrentGame.climbers != null && game.seed == CurrentGame.seed) return;
 
         CurrentGame = game;
-        Log("[CLIENT] Game started, my id is " + game.yourId);
+        Log("[CLIENT] Round started, the ID of my capsule is " + game.yourId);
         if (OnGameStarted != null) OnGameStarted(game);
     }
 
@@ -422,11 +445,6 @@ public class SocketsUDPClient : MonoBehaviour
         foreach (Pokemon p in pokemons)
             if (p != null && !string.IsNullOrEmpty(p.name)) dto.ownedPokemons.Add(p);
         return dto;
-    }
-
-    int SendRaw(Socket socket, byte[] data, EndPoint to)
-    {
-        return socket.SendTo(data, to);
     }
 
     int ReceiveRaw(Socket socket, byte[] buffer, ref EndPoint from)

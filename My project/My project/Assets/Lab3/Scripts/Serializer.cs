@@ -50,6 +50,26 @@ public static class Serializer
         return dto;
     }
 
+    public static byte[] Serialize(DestroyDTO dto)
+    {
+        MemoryStream stream = new MemoryStream();
+        BinaryWriter writer = new BinaryWriter(stream);
+
+        writer.Write(dto.id);
+
+        return stream.ToArray();
+    }
+
+    public static DestroyDTO DeserializeDestroy(byte[] data)
+    {
+        BinaryReader reader = new BinaryReader(new MemoryStream(data));
+        DestroyDTO dto = new DestroyDTO();
+
+        dto.id = reader.ReadInt32();
+
+        return dto;
+    }
+
     public static byte[] Serialize(GameStartDTO dto)
     {
         MemoryStream stream = new MemoryStream();

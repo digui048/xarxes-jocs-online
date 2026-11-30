@@ -31,8 +31,11 @@ public class NetSim
         {
             if (Time.time < m_queue[i].at) { i++; continue; }
 
-            m_socket.SendTo(m_queue[i].data, m_queue[i].to);
+            // Out of the queue first: if SendTo fails, it is not tried again every frame
+            byte[] data = m_queue[i].data;
+            EndPoint to = m_queue[i].to;
             m_queue.RemoveAt(i);
+            m_socket.SendTo(data, to);
         }
     }
 }

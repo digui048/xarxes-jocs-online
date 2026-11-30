@@ -8,6 +8,7 @@ public class LinkingContext
     int m_nextId = 1;   // 0 means "no ID"
 
     public int Count { get { return m_objects.Count; } }
+    public IEnumerable<int> Ids { get { return m_objects.Keys; } }
 
     // Server. IDs are never reused, a late packet could move the wrong object
     public int Register(GameObject go)

@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
@@ -9,6 +10,7 @@ public class LeafLeapGame : MonoBehaviour
     public const string SceneName = "LeafLeap";
     const string MenuScene = "MainMenu";
 
+    const float RoundTime = 30f;             // seconds
     const int Levels = 100;
     const int MetresPerLeaf = 10;
     const float ColumnSpacing = 4f;
@@ -28,8 +30,8 @@ public class LeafLeapGame : MonoBehaviour
     const float SuperJumpArc = 1.6f;
 
     const float SendInterval = 0.05f;        // 20 states per second
-    const float RemoteSmoothing = 20f;
-    const float RemoteTimeout = 3f;          // seconds without states before a capsule is hidden
+    const int DestroyCopies = 10;            // a lost Destroy would leave a ghost
+    const float DestroyInterval = 0.2f;
     const float ResultsGrace = 0.5f;         // seconds the host waits after the end for the last states
     const float ResultsRepeat = 1f;          // seconds between copies of the results
     const float CameraAbove = 3f;
@@ -61,21 +63,13 @@ public class LeafLeapGame : MonoBehaviour
     public Camera gameCamera;
     public Material baseMaterial;   // a URP Lit asset, so builds include the shader
 
-    class Climber
-    {
-        public Transform body;
-        public Vector3 target;               // the others move towards their last state
-        public Quaternion targetRotation;
-        public float lastStateTime;
-    }
-
     enum Phase { Playing, TimeUp, Results }
 
     SocketsUDPClient m_client;
     SocketsUDPServer m_server;   // only on the host
     GameStartDTO m_game;
+    LinkingContext m_linking;
     int[] m_sides;               // side of the leaf at each level: -1 left, 1 right
-    readonly Dictionary<int, Climber> m_climbers = new Dictionary<int, Climber>();
     readonly Dictionary<Color, Material> m_materials = new Dictionary<Color, Material>();
     bool m_leaving;
 
@@ -98,6 +92,9 @@ public class LeafLeapGame : MonoBehaviour
     float m_busyUntil;
     float m_nextSend;
 
+    public LinkingContext Linking { get { return m_linking; } }
+    public int MyId { get { return m_game.yourId; } }
+
     void Start()
     {
         m_client = FindFirstObjectByType<SocketsUDPClient>();
@@ -108,15 +105,23 @@ public class LeafLeapGame : MonoBehaviour
             return;
         }
 
-        m_game = m_client.CurrentGame;
+        m_linking = m_server != null ? m_server.Linking : new LinkingContext();
+        m_game = m_server != null ? m_server.NewRound(RoundTime) : m_client.CurrentGame;
         m_sides = LeafSides(m_game.seed, Levels);
 
         BuildGround();
-        for (int column = 0; column < m_game.climbers.Count; column++) BuildColumn(column, m_game.climbers[column].id);
+        for (int column = 0; column < m_game.climbers.Count; column++) CreateClimber(column);
 
+        GameObject mine = m_linking.Find(m_game.yourId);
+        if (mine == null)
+        {
+            BackToMenu("The connection with the server was lost");
+            return;
+        }
+        m_me = mine.GetComponent<Climber>();
+        m_me.isMine = true;
         m_myColumn = ColumnOf(m_game.yourId);
-        m_me = m_climbers[m_game.yourId];
-        m_jumpFrom = m_jumpTo = m_me.body.position;
+        m_jumpFrom = m_jumpTo = m_me.transform.position;
         gameCamera.transform.position = new Vector3(0f, m_jumpTo.y + CameraAbove, -12f);
         m_roundStart = Time.time;
         resultsPanel.SetActive(false);
@@ -124,14 +129,26 @@ public class LeafLeapGame : MonoBehaviour
 
         m_client.OnTransformReceived += OnRemoteState;
         m_client.OnGameOver += OnGameOver;
-        m_client.OnGameStarted += OnNewRound;
+        if (m_server != null)
+        {
+            m_server.OnPlayerGone += OnPlayerGone;
+            m_server.StartRound(m_game);
+        }
+        else
+        {
+            m_client.OnDestroyReceived += OnDestroyReceived;
+            m_client.OnGameStarted += OnNewRound;
+        }
     }
 
     void OnDestroy()
     {
+        if (m_linking != null) foreach (ClimberDTO climber in m_game.climbers) m_linking.Unregister(climber.id);
+        if (m_server != null) m_server.OnPlayerGone -= OnPlayerGone;
         if (m_client == null) return;
         m_client.OnTransformReceived -= OnRemoteState;
         m_client.OnGameOver -= OnGameOver;
+        m_client.OnDestroyReceived -= OnDestroyReceived;
         m_client.OnGameStarted -= OnNewRound;
     }
 
@@ -157,7 +174,6 @@ public class LeafLeapGame : MonoBehaviour
         if (m_server != null) DecideRound(timeLeft);
 
         MoveMe();
-        MoveOthers();
         SendState();
         FollowWithCamera();
         ShowCharge();
@@ -169,10 +185,10 @@ public class LeafLeapGame : MonoBehaviour
         BackToMenu("");
     }
 
-    // Host only: the server starts another round with a new beanstalk
+    // Host only: the scene starts again with a new beanstalk, and takes the others with it
     public void PlayAgain()
     {
-        if (m_server != null && m_phase == Phase.Results) m_server.StartGame(m_game.duration);
+        if (m_server != null && m_phase == Phase.Results) SceneManager.LoadScene(SceneName);
     }
 
     // The network objects were kept alive for this scene, so they go away here.
@@ -181,6 +197,7 @@ public class LeafLeapGame : MonoBehaviour
     {
         if (m_leaving) return;
         m_leaving = true;
+        UdpSender.StopSimulation();
 
         LobbyUI.PendingStatus = status;
         if (m_client != null) Destroy(m_client.gameObject);
@@ -210,7 +227,7 @@ public class LeafLeapGame : MonoBehaviour
     {
         List<ResultDTO> results = new List<ResultDTO>();
         foreach (TransformDTO state in m_server.GetStates())
-            if (m_climbers.ContainsKey(state.id))
+            if (m_linking.Find(state.id) != null)
                 results.Add(new ResultDTO { id = state.id, metres = LevelAt(state.y) * MetresPerLeaf });
         results.Sort((a, b) => b.metres.CompareTo(a.metres));
         return new GameOverDTO { results = results };
@@ -218,6 +235,9 @@ public class LeafLeapGame : MonoBehaviour
 
     void OnGameOver(GameOverDTO results)
     {
+        // Late copies from the round before have the IDs of that round
+        if (!results.results.TrueForAll(r => m_game.climbers.Exists(c => c.id == r.id))) return;
+
         m_phase = Phase.Results;
         ShowInfo();
         resultsPanel.SetActive(true);
@@ -287,7 +307,7 @@ public class LeafLeapGame : MonoBehaviour
 
     void StartJump(int target, float duration, float arc, float stun)
     {
-        m_jumpFrom = m_me.body.position;
+        m_jumpFrom = m_me.transform.position;
         m_jumpTo = StandPosition(m_myColumn, target);
         m_jumpArc = arc;
         m_jumpStart = Time.time;
@@ -300,8 +320,8 @@ public class LeafLeapGame : MonoBehaviour
     void MoveMe()
     {
         float t = m_jumpDuration > 0f ? Mathf.Clamp01((Time.time - m_jumpStart) / m_jumpDuration) : 1f;
-        m_me.body.position = Vector3.Lerp(m_jumpFrom, m_jumpTo, t) + Vector3.up * (4f * t * (1f - t) * m_jumpArc);
-        m_me.body.rotation = Quaternion.Euler(0f, m_facing, 0f);
+        m_me.transform.position = Vector3.Lerp(m_jumpFrom, m_jumpTo, t) + Vector3.up * (4f * t * (1f - t) * m_jumpArc);
+        m_me.transform.rotation = Quaternion.Euler(0f, m_facing, 0f);
     }
 
     // ---------------------------------------------------------------------------------- states
@@ -311,32 +331,68 @@ public class LeafLeapGame : MonoBehaviour
         if (Time.time < m_nextSend) return;
         m_nextSend = Time.time + SendInterval;
 
-        Vector3 p = m_me.body.position;
+        Vector3 p = m_me.transform.position;
         m_client.SendTransform(new TransformDTO { id = m_game.yourId, x = p.x, y = p.y, z = p.z, rotY = m_facing });
     }
 
     void OnRemoteState(TransformDTO state)
     {
-        Climber climber;
-        if (state.id == m_game.yourId || !m_climbers.TryGetValue(state.id, out climber)) return;
-
-        climber.target = new Vector3(state.x, state.y, state.z);
-        climber.targetRotation = Quaternion.Euler(0f, state.rotY, 0f);
-        climber.lastStateTime = Time.time;
+        GameObject capsule = m_linking.Find(state.id);
+        if (capsule != null && state.id != m_game.yourId) capsule.GetComponent<Climber>().SetState(state);
     }
 
-    // States arrive 20 times per second, so the others glide towards the last one.
-    // A capsule that stops getting states belongs to a player who left
-    void MoveOthers()
+    // ------------------------------------------------------------------------- network objects
+
+    // The server gives every capsule its network ID, the clients use the one that came in GameStart
+    void CreateClimber(int column)
     {
-        float blend = 1f - Mathf.Exp(-RemoteSmoothing * Time.deltaTime);
-        foreach (Climber climber in m_climbers.Values)
+        GameObject capsule = BuildColumn(column);
+        ClimberDTO climber = m_game.climbers[column];
+        if (m_server == null)
         {
-            if (climber == m_me) continue;
-            climber.body.gameObject.SetActive(Time.time - climber.lastStateTime < RemoteTimeout);
-            climber.body.position = Vector3.Lerp(climber.body.position, climber.target, blend);
-            climber.body.rotation = Quaternion.Slerp(climber.body.rotation, climber.targetRotation, blend);
+            m_linking.Register(capsule, climber.id);
+            return;
         }
+
+        climber.id = m_linking.Register(capsule);
+        m_game.climbers[column] = climber;
+
+        ClientProxy player = m_server.Clients[column];
+        player.objectId = climber.id;
+        if (player.playerId == m_client.PlayerId) m_game.yourId = climber.id;
+    }
+
+    // Host only: whoever leaves or times out disappears from every screen
+    void OnPlayerGone(ClientProxy player, string reason)
+    {
+        if (player.objectId == 0) return;
+
+        RemoveClimber(player.objectId);
+        StartCoroutine(SendDestroy(player.objectId));
+    }
+
+    IEnumerator SendDestroy(int id)
+    {
+        for (int i = 0; i < DestroyCopies; i++)
+        {
+            m_server.BroadcastDestroy(id);
+            yield return new WaitForSeconds(DestroyInterval);
+        }
+    }
+
+    void OnDestroyReceived(DestroyDTO destroy)
+    {
+        if (destroy.id != m_game.yourId) RemoveClimber(destroy.id);
+    }
+
+    // An unknown ID is a copy of a message that already arrived
+    void RemoveClimber(int id)
+    {
+        GameObject capsule = m_linking.Find(id);
+        if (capsule == null) return;
+
+        m_linking.Unregister(id);
+        Destroy(capsule);
     }
 
     // -------------------------------------------------------------------------------------- view
@@ -344,7 +400,7 @@ public class LeafLeapGame : MonoBehaviour
     void FollowWithCamera()
     {
         Vector3 position = gameCamera.transform.position;
-        position.y = Mathf.Lerp(position.y, m_me.body.position.y + CameraAbove, 1f - Mathf.Exp(-5f * Time.deltaTime));
+        position.y = Mathf.Lerp(position.y, m_me.transform.position.y + CameraAbove, 1f - Mathf.Exp(-5f * Time.deltaTime));
         gameCamera.transform.position = position;
     }
 
@@ -444,7 +500,8 @@ public class LeafLeapGame : MonoBehaviour
         Block(PrimitiveType.Cube, new Vector3(0f, -0.1f, 0f), new Vector3(width, 0.2f, 4f), GroundColor);
     }
 
-    void BuildColumn(int column, int id)
+    // Returns the capsule, on the ground
+    GameObject BuildColumn(int column)
     {
         float x = ColumnX(column);
         float top = Levels * LevelHeight;
@@ -456,23 +513,16 @@ public class LeafLeapGame : MonoBehaviour
             Block(PrimitiveType.Cube, leaf, new Vector3(1.2f, LeafThickness, 0.8f), LeafColor);
         }
 
-        Vector3 start = StandPosition(column, 0);
-        GameObject body = Block(PrimitiveType.Capsule, start, Vector3.one * 0.6f, ClimberColors[column % ClimberColors.Length]);
-        body.name = "Climber " + id;
-        body.transform.rotation = Quaternion.Euler(0f, FacingCamera, 0f);
+        GameObject capsule = Block(PrimitiveType.Capsule, StandPosition(column, 0), Vector3.one * 0.6f, ClimberColors[column % ClimberColors.Length]);
+        capsule.name = "Climber " + m_game.climbers[column].name;
+        capsule.transform.rotation = Quaternion.Euler(0f, FacingCamera, 0f);
+        capsule.AddComponent<Climber>();
 
         // A dark visor on the front, so it shows which way the capsule jumped
         GameObject visor = Block(PrimitiveType.Cube, Vector3.zero, new Vector3(0.6f, 0.2f, 0.25f), VisorColor);
-        visor.transform.SetParent(body.transform, false);
+        visor.transform.SetParent(capsule.transform, false);
         visor.transform.localPosition = new Vector3(0f, 0.45f, 0.4f);
-
-        m_climbers[id] = new Climber
-        {
-            body = body.transform,
-            target = start,
-            targetRotation = body.transform.rotation,
-            lastStateTime = Time.time,
-        };
+        return capsule;
     }
 
     // Nothing here uses physics, so the colliders go away. One material per colour, shared

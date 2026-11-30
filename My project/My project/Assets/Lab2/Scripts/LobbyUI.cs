@@ -12,7 +12,6 @@ public class LobbyUI : MonoBehaviour
     const float ServerStartTimeout = 2f;   // seconds
     const float ConnectTimeout = 5f;       // seconds
     const int MaxPokemons = 6;
-    const float GameDuration = 30f;   // seconds
 
     // Shown on the menu when the game scene sends us back, for example when the server is gone
     public static string PendingStatus = "";
@@ -47,7 +46,7 @@ public class LobbyUI : MonoBehaviour
     public TMP_InputField chatInput;
     public GameObject startButton;
 
-    enum State { Menu, StartingServer, Connecting, InRoom }
+    enum State { Menu, StartingServer, Connecting, InRoom, InGame }
 
     State m_state = State.Menu;
     bool m_hosting;
@@ -76,7 +75,7 @@ public class LobbyUI : MonoBehaviour
         udpClient.OnPingMeasured += OnPingMeasured;
         udpClient.OnPlayersUpdated += OnPlayersUpdated;
         udpClient.OnGameStarted += OnGameStarted;
-        udpServer.OnPlayerGone += tcpServer.Announce;
+        udpServer.OnPlayerGone += OnPlayerGone;
 
         chatInput.onSubmit.AddListener(OnChatSubmitted);
 
@@ -95,7 +94,7 @@ public class LobbyUI : MonoBehaviour
     void OnDestroy()
     {
         if (tcpClient != null) tcpClient.OnChatMessageReceived -= OnChatMessageReceived;
-        if (udpServer != null) udpServer.OnPlayerGone -= tcpServer.Announce;
+        if (udpServer != null) udpServer.OnPlayerGone -= OnPlayerGone;
         if (udpClient != null)
         {
             udpClient.OnWelcome -= OnWelcome;
@@ -189,10 +188,10 @@ public class LobbyUI : MonoBehaviour
         tcpClient.SendChatMessage(text);
     }
 
-    // Only the host has the button
+    // Only the host has the button. Its game scene creates the round and tells the others
     public void StartGame()
     {
-        if (m_state == State.InRoom && m_hosting) udpServer.StartGame(GameDuration);
+        if (m_state == State.InRoom && m_hosting) EnterGame();
     }
 
     public void LeaveGame()
@@ -303,11 +302,20 @@ public class LobbyUI : MonoBehaviour
         chatInput.interactable = tcpClient.IsConnected;
     }
 
-    // The UDP connection has to survive the scene change. The chat closes with the rest of the menu
+    void OnPlayerGone(ClientProxy player, string reason)
+    {
+        tcpServer.Announce(player.Name + " " + reason);
+    }
+
     void OnGameStarted(GameStartDTO game)
     {
-        if (m_state != State.InRoom) return;
+        if (m_state == State.InRoom && !m_hosting) EnterGame();
+    }
 
+    // The UDP connection has to survive the scene change. The chat closes with the rest of the menu
+    void EnterGame()
+    {
+        m_state = State.InGame;
         DontDestroyOnLoad(udpClient.gameObject);
         if (m_hosting) DontDestroyOnLoad(udpServer.gameObject);
         SceneManager.LoadScene(LeafLeapGame.SceneName);

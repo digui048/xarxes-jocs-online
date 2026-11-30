@@ -25,6 +25,7 @@ public class SocketsUDPServer : MonoBehaviour
     struct Packet { public byte[] data; public EndPoint from; }
 
     Socket m_socket;
+    UdpSender m_sender;
     readonly List<ClientProxy> m_clients = new List<ClientProxy>();   // in the order they joined
     readonly List<Thread> m_threads = new List<Thread>();
     readonly ConcurrentQueue<Packet> m_inbox = new ConcurrentQueue<Packet>();
@@ -33,16 +34,20 @@ public class SocketsUDPServer : MonoBehaviour
     volatile bool m_listening;
     float m_clock;
     int m_nextId;
-    GameStartDTO m_lastStart;
+    GameStartDTO m_round;
     int m_startRepeatsLeft;
     float m_nextStartRepeat;
 
     public bool IsRunning { get { return m_running; } }
     public bool IsListening { get { return m_running && m_listening; } }
 
-    public event Action<string> OnPlayerGone;   // "Anna left", "Anna timed out"
+    public event Action<ClientProxy, string> OnPlayerGone;   // who, and "left" or "timed out"
 
     public int ClientCount { get { return m_clients.Count; } }
+    public IReadOnlyList<ClientProxy> Clients { get { return m_clients; } }
+
+    // It lasts as long as the server, so a new round does not reuse the IDs of the old one
+    public LinkingContext Linking { get; private set; }
 
     void Start()
     {
@@ -61,6 +66,7 @@ public class SocketsUDPServer : MonoBehaviour
         m_running = true;
         m_nextId = 1;
         m_startRepeatsLeft = 0;
+        Linking = new LinkingContext();
         StartThread(ServerThread);
     }
 
@@ -72,6 +78,7 @@ public class SocketsUDPServer : MonoBehaviour
 
         // Closing the socket unblocks ReceiveFrom(). No Shutdown(): UDP has no connection
         if (m_socket != null) { try { m_socket.Close(); } catch { } m_socket = null; }
+        m_sender = null;
 
         m_clients.Clear();
 
@@ -102,6 +109,8 @@ public class SocketsUDPServer : MonoBehaviour
             m_startRepeatsLeft--;
             m_nextStartRepeat = Time.unscaledTime + StartRepeatInterval;
         }
+
+        SendDelayed();
     }
 
     void ServerThread()
@@ -116,6 +125,7 @@ public class SocketsUDPServer : MonoBehaviour
             return;
         }
         Log("[SERVER] Listening on " + port);
+        m_sender = new UdpSender(m_socket);
         m_listening = true;
 
         ReceiveLoop();
@@ -123,12 +133,18 @@ public class SocketsUDPServer : MonoBehaviour
 
     public void SendPacket(byte[] payload, EndPoint to)
     {
-        if (m_socket == null || to == null || payload == null) return;
+        if (m_sender == null || to == null || payload == null) return;
 
-        try
-        {
-            SendRaw(m_socket, payload, to);
-        }
+        try { m_sender.Send(payload, to); }
+        catch (SocketException e) { Log("[SERVER] Send failed: " + e.SocketErrorCode); }
+        catch (ObjectDisposedException) { }
+    }
+
+    void SendDelayed()
+    {
+        if (m_sender == null) return;
+
+        try { m_sender.Update(); }
         catch (SocketException e) { Log("[SERVER] Send failed: " + e.SocketErrorCode); }
         catch (ObjectDisposedException) { }
     }
@@ -214,11 +230,6 @@ public class SocketsUDPServer : MonoBehaviour
         return socket;
     }
 
-    int SendRaw(Socket socket, byte[] data, EndPoint to)
-    {
-        return socket.SendTo(data, to);
-    }
-
     int ReceiveRaw(Socket socket, byte[] buffer, ref EndPoint from)
     {
         return socket.ReceiveFrom(buffer, ref from);
@@ -226,6 +237,8 @@ public class SocketsUDPServer : MonoBehaviour
 
     void OnPacketReceived(byte[] data, EndPoint from)
     {
+        NetDebugOverlay.CountReceived(data.Length);
+
         // Any message proves the client is alive, not only Ping
         ClientProxy client = FindClient(from);
         if (client != null) client.lastSeen = m_clock;
@@ -260,7 +273,7 @@ public class SocketsUDPServer : MonoBehaviour
             case MsgType.Transform:
                 // Only players move, and only their own capsule
                 TransformDTO state;
-                if (client != null && Messages.ReadTransform(reader, out state) && state.id == client.playerId)
+                if (client != null && Messages.ReadTransform(reader, out state) && state.id == client.objectId)
                 {
                     client.state = state;
                     client.hasState = true;
@@ -317,33 +330,39 @@ public class SocketsUDPServer : MonoBehaviour
         return "Player " + number;
     }
 
-    // Everybody gets the same seed and climber list, and its own id
-    public void StartGame(float duration)
+    // A climber for everybody in the room. The game writes the IDs when it creates the capsules
+    public GameStartDTO NewRound(float duration)
     {
-        m_lastStart = new GameStartDTO();
-        m_lastStart.seed = new System.Random().Next();
-        m_lastStart.duration = duration;
-        m_lastStart.climbers = new List<ClimberDTO>();
+        GameStartDTO round = new GameStartDTO();
+        round.seed = new System.Random().Next();
+        round.duration = duration;
+        round.climbers = new List<ClimberDTO>();
         foreach (ClientProxy c in m_clients)
         {
-            m_lastStart.climbers.Add(new ClimberDTO { id = c.playerId, name = c.Name });
+            round.climbers.Add(new ClimberDTO { name = c.Name });
+            c.objectId = 0;
             c.hasState = false;
         }
+        return round;
+    }
 
+    public void StartRound(GameStartDTO round)
+    {
+        m_round = round;
         SendGameStart();
         m_startRepeatsLeft = StartRepeats;
         m_nextStartRepeat = Time.unscaledTime + StartRepeatInterval;
-        Log("[SERVER] Game started with " + m_lastStart.climbers.Count + " climbers");
+        Log("[SERVER] Round started with " + m_round.climbers.Count + " climbers");
     }
 
+    // The same for everybody, except the ID of its own capsule
     void SendGameStart()
     {
-        GameStartDTO game = m_lastStart;
         foreach (ClientProxy c in m_clients)
         {
-            if (!m_lastStart.climbers.Exists(climber => climber.id == c.playerId)) continue;
-            game.yourId = c.playerId;
-            SendPacket(Messages.GameStart(game), c.address);
+            if (c.objectId == 0) continue;
+            m_round.yourId = c.objectId;
+            SendPacket(Messages.GameStart(m_round), c.address);
         }
     }
 
@@ -359,14 +378,18 @@ public class SocketsUDPServer : MonoBehaviour
         BroadcastPacket(Messages.GameOver(results));
     }
 
+    public void BroadcastDestroy(int id)
+    {
+        BroadcastPacket(Messages.Destroy(new DestroyDTO { id = id }));
+    }
+
     void RemoveClient(ClientProxy client, string reason)
     {
         m_clients.Remove(client);
         BroadcastPlayers();
 
-        string line = client.Name + " " + reason;
-        Log("[SERVER] " + line);
-        if (OnPlayerGone != null) OnPlayerGone(line);
+        Log("[SERVER] " + client.Name + " " + reason);
+        if (OnPlayerGone != null) OnPlayerGone(client, reason);
     }
 
     // A closed window or a crash sends no LEAVE:
@@ -374,7 +397,12 @@ public class SocketsUDPServer : MonoBehaviour
     {
         // backwards because we remove while looping
         for (int i = m_clients.Count - 1; i >= 0; i--)
-            if (m_clock - m_clients[i].lastSeen > clientTimeout) RemoveClient(m_clients[i], "timed out");
+            if (SilenceOf(m_clients[i]) > clientTimeout) RemoveClient(m_clients[i], "timed out");
+    }
+
+    public float SilenceOf(ClientProxy client)
+    {
+        return m_clock - client.lastSeen;
     }
 
     ClientProxy FindClient(EndPoint address)

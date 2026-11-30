@@ -5,7 +5,7 @@ using System.IO;
 // Every packet: one MsgType byte, then the content
 public static class Messages
 {
-    public const int GameVersion = 4;   // one more every time the messages change
+    public const int GameVersion = 5;   // one more every time the messages change
 
     public static byte[] Text(string text)
     {
@@ -45,6 +45,11 @@ public static class Messages
     public static byte[] Transform(TransformDTO dto)
     {
         return Wrap(MsgType.Transform, Serializer.Serialize(dto));
+    }
+
+    public static byte[] Destroy(DestroyDTO dto)
+    {
+        return Wrap(MsgType.Destroy, Serializer.Serialize(dto));
     }
 
     public static byte[] GameOver(GameOverDTO dto)
@@ -103,6 +108,11 @@ public static class Messages
     public static bool ReadTransform(BinaryReader reader, out TransformDTO dto)
     {
         return Read(reader, Serializer.DeserializeTransform, out dto);
+    }
+
+    public static bool ReadDestroy(BinaryReader reader, out DestroyDTO dto)
+    {
+        return Read(reader, Serializer.DeserializeDestroy, out dto);
     }
 
     public static bool ReadGameOver(BinaryReader reader, out GameOverDTO dto)

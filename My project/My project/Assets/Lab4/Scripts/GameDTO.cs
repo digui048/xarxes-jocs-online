@@ -4,7 +4,7 @@ using System.Collections.Generic;
 [Serializable]
 public struct ClimberDTO
 {
-    public int id;
+    public int id;   // network ID of its capsule, as in the rest of the messages
     public string name;
 }
 
@@ -16,6 +16,12 @@ public struct TransformDTO
     public float y;
     public float z;
     public float rotY;
+}
+
+[Serializable]
+public struct DestroyDTO
+{
+    public int id;
 }
 
 [Serializable]
