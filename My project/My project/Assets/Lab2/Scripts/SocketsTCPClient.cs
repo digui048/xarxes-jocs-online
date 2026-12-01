@@ -24,6 +24,7 @@ public class SocketsTCPClient : MonoBehaviour
 
     const int MaxPacketSize = 64 * 1024;
 
+    volatile Socket m_connecting;
     Socket m_connection;
     readonly List<Thread> m_threads = new List<Thread>();
     readonly ConcurrentQueue<byte[]> m_inbox = new ConcurrentQueue<byte[]>();
@@ -62,6 +63,8 @@ public class SocketsTCPClient : MonoBehaviour
         if (!m_running) return;
         m_running = false;
 
+        // Closing it also interrupts a Connect() that is still waiting
+        CloseSocket(m_connecting); m_connecting = null;
         CloseSocket(m_connection); m_connection = null;
 
         Thread[] threads;
@@ -99,6 +102,7 @@ public class SocketsTCPClient : MonoBehaviour
             EndSession(session);
             return;
         }
+        catch (ObjectDisposedException) { return; }
         catch (FormatException)
         {
             Log("[CLIENT] '" + serverIp + "' is not a valid IP address");
@@ -110,6 +114,7 @@ public class SocketsTCPClient : MonoBehaviour
         if (!m_running || session != m_session) { CloseSocket(socket); return; }
 
         m_connection = socket;
+        m_connecting = null;
         Log("[CLIENT] Connected to " + serverIp + ":" + port);
 
         OnConnected();
@@ -302,6 +307,7 @@ public class SocketsTCPClient : MonoBehaviour
     Socket StartClient()
     {
         Socket socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        m_connecting = socket;
         socket.Connect(new IPEndPoint(IPAddress.Parse(serverIp), port));
         return socket;
     }

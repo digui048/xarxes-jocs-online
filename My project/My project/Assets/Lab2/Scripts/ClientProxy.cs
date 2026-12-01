@@ -11,6 +11,7 @@ public class ClientProxy
     public int pingMs;         // measured and reported by the client
     public ClimberStateDTO state;   // the last one it sent, the server's world uses it on the next tick
     public bool hasState;
+    public int readySeed;      // the last round it said it is in
 
     public string Name { get { return data.playerName; } }
 }

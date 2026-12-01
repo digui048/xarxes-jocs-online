@@ -18,6 +18,7 @@ public class WorldServer : MonoBehaviour
     {
         m_server = server;
         m_prefabs = prefabs;
+        m_server.OnPlayerJoined += OnPlayerJoined;
         m_server.OnPlayerGone += OnPlayerGone;
     }
 
@@ -26,6 +27,7 @@ public class WorldServer : MonoBehaviour
     {
         if (m_server == null) return;
 
+        m_server.OnPlayerJoined -= OnPlayerJoined;
         m_server.OnPlayerGone -= OnPlayerGone;
         foreach (int id in Linking.Ids.ToList()) Despawn(id);
     }
@@ -50,9 +52,23 @@ public class WorldServer : MonoBehaviour
         if (go != null) Destroy(go);   // already gone if the scene is closing
     }
 
+    // The new one needs all that already exists. The others find it and just update it
+    void OnPlayerJoined(ClientProxy player)
+    {
+        foreach (int id in Linking.Ids) m_server.Replication.MarkCreate(id);
+    }
+
     void OnPlayerGone(ClientProxy player, string reason)
     {
         Despawn(player.objectId);
+    }
+
+    // True when the last state of every player has arrived
+    public bool EverybodyFinished(int hostId)
+    {
+        foreach (ClientProxy player in m_server.Clients)
+            if (player.objectId != 0 && player.objectId != hostId && !(player.hasState && player.state.finished)) return false;
+        return true;
     }
 
     void Update()
@@ -65,13 +81,17 @@ public class WorldServer : MonoBehaviour
 
     void Tick()
     {
+        ApplyStates();
+        foreach (int id in Linking.Ids) m_server.Replication.MarkUpdate(id);
+        foreach (byte[] packet in m_server.Replication.WritePackets()) m_server.BroadcastPacket(packet);
+    }
+
+    public void ApplyStates()
+    {
         foreach (ClientProxy player in m_server.Clients)
         {
             GameObject go = Linking.Find(player.objectId);
             if (go != null && player.hasState) go.GetComponent<NetClimber>().SetState(player.state);
         }
-
-        foreach (int id in Linking.Ids) m_server.Replication.MarkUpdate(id);
-        m_server.BroadcastPacket(m_server.Replication.WritePacket());
     }
 }

@@ -36,4 +36,5 @@ public enum MsgType : byte
     Refuse = 9,
     Ping = 10,
     Pong = 11,
+    Ready = 12,
 }

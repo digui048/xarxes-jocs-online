@@ -19,8 +19,8 @@ public class SocketsUDPServer : MonoBehaviour
     const int MaxNameLength = 16;
     const int MaxPacketSize = 64 * 1024;
     const float MaxClockStep = 0.5f;          // seconds
-    const int StartRepeats = 2;               // GameStart goes out 3 times, a lost one does not leave anybody behind
-    const float StartRepeatInterval = 0.2f;   // seconds
+    const float StartInterval = 0.2f;         // seconds between copies of GameStart, until the client says it is in
+    const float PlayersInterval = 2f;         // seconds between copies of the player list in the waiting room
 
     struct Packet { public byte[] data; public EndPoint from; }
 
@@ -34,15 +34,17 @@ public class SocketsUDPServer : MonoBehaviour
     volatile bool m_listening;
     float m_clock;
     int m_nextId;
-    GameStartDTO m_round;
-    int m_startRepeatsLeft;
-    float m_nextStartRepeat;
+    int m_roundSeed;   // 0 in the waiting room
+    float m_nextStart;
+    float m_nextPlayers;
 
     public bool IsRunning { get { return m_running; } }
     public bool IsListening { get { return m_running && m_listening; } }
 
+    public event Action<ClientProxy> OnPlayerJoined;
     public event Action<ClientProxy, string> OnPlayerGone;   // who, and "left" or "timed out"
 
+    public float RoundEnd { get; private set; }   // on Time.time
     public int ClientCount { get { return m_clients.Count; } }
     public IReadOnlyList<ClientProxy> Clients { get { return m_clients; } }
 
@@ -66,7 +68,7 @@ public class SocketsUDPServer : MonoBehaviour
 
         m_running = true;
         m_nextId = 1;
-        m_startRepeatsLeft = 0;
+        m_roundSeed = 0;
         Linking = new LinkingContext();
         Replication = new ReplicationManagerServer(Linking);
         StartThread(ServerThread);
@@ -105,12 +107,8 @@ public class SocketsUDPServer : MonoBehaviour
         // After the queue, so the pings waiting in it already count
         if (m_running) CheckTimeouts();
 
-        if (m_startRepeatsLeft > 0 && Time.unscaledTime >= m_nextStartRepeat)
-        {
-            SendGameStart();
-            m_startRepeatsLeft--;
-            m_nextStartRepeat = Time.unscaledTime + StartRepeatInterval;
-        }
+        if (m_running && m_roundSeed != 0) SendGameStarts();
+        else if (m_running) RepeatPlayers();
 
         SendDelayed();
     }
@@ -269,6 +267,10 @@ public class SocketsUDPServer : MonoBehaviour
                     SendPacket(Messages.Pong(ping), from);
                 }
                 break;
+            case MsgType.Ready:
+                ReadyDTO ready;
+                if (client != null && Messages.ReadReady(reader, out ready)) client.readySeed = ready.seed;
+                break;
             case MsgType.Text:
                 if (client != null && Messages.ReadText(reader) == "LEAVE:") RemoveClient(client, "left");
                 break;
@@ -300,6 +302,7 @@ public class SocketsUDPServer : MonoBehaviour
             client = new ClientProxy { address = from, playerId = m_nextId++, data = hello.player, lastSeen = m_clock };
             m_clients.Add(client);
             Log("[SERVER] " + client.Name + " joined from " + from + " as player " + client.playerId);
+            if (OnPlayerJoined != null) OnPlayerJoined(client);
         }
 
         SendPacket(Messages.Welcome(new WelcomeDTO { playerId = client.playerId, name = client.Name }), from);
@@ -336,40 +339,42 @@ public class SocketsUDPServer : MonoBehaviour
         return "Player " + number;
     }
 
-    // A climber for everybody in the room. The game writes the IDs when it creates the capsules
+    // Nobody has a capsule yet, the game creates them
     public GameStartDTO NewRound(float duration)
     {
-        GameStartDTO round = new GameStartDTO();
-        round.seed = new System.Random().Next();
-        round.duration = duration;
-        round.climbers = new List<ClimberDTO>();
+        m_roundSeed = new System.Random().Next(1, int.MaxValue);
+        RoundEnd = Time.time + duration;
+        m_nextStart = 0f;
         foreach (ClientProxy c in m_clients)
         {
-            round.climbers.Add(new ClimberDTO { name = c.Name });
             c.objectId = 0;
             c.hasState = false;
         }
-        return round;
+        Log("[SERVER] Round started with " + m_clients.Count + " players");
+        return new GameStartDTO { seed = m_roundSeed, timeLeft = duration };
     }
 
-    public void StartRound(GameStartDTO round)
+    // To whoever has not said that it is in the round: its GameStart was lost, or it has just joined
+    void SendGameStarts()
     {
-        m_round = round;
-        SendGameStart();
-        m_startRepeatsLeft = StartRepeats;
-        m_nextStartRepeat = Time.unscaledTime + StartRepeatInterval;
-        Log("[SERVER] Round started with " + m_round.climbers.Count + " climbers");
-    }
+        if (Time.unscaledTime < m_nextStart) return;
+        m_nextStart = Time.unscaledTime + StartInterval;
 
-    // The same for everybody, except the ID of its own capsule
-    void SendGameStart()
-    {
+        GameStartDTO game = new GameStartDTO { seed = m_roundSeed, timeLeft = Mathf.Max(0f, RoundEnd - Time.time) };
         foreach (ClientProxy c in m_clients)
         {
-            if (c.objectId == 0) continue;
-            m_round.yourId = c.objectId;
-            SendPacket(Messages.GameStart(m_round), c.address);
+            if (c.readySeed == m_roundSeed) continue;
+            game.yourId = c.objectId;
+            SendPacket(Messages.GameStart(game), c.address);
         }
+    }
+
+    // The last one can be lost, and nothing else would correct it
+    void RepeatPlayers()
+    {
+        if (Time.unscaledTime < m_nextPlayers) return;
+        m_nextPlayers = Time.unscaledTime + PlayersInterval;
+        BroadcastPlayers();
     }
 
     public void BroadcastGameOver(GameOverDTO results)

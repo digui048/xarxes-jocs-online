@@ -21,3 +21,10 @@ public struct PingDTO
     public int time;     // ms, on the client's clock
     public int pingMs;   // the last one the client measured
 }
+
+// The client is in the round of this seed, so the server can stop repeating its GameStart
+[Serializable]
+public struct ReadyDTO
+{
+    public int seed;
+}

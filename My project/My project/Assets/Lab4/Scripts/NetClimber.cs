@@ -28,6 +28,7 @@ public class NetClimber : NetObject
     public int level;                // leaves climbed, 0 is the ground
     public ClimberAction action;
     public int seeds;                // taken in this round, only the server changes it
+    public string playerName = "";
 
     byte m_column;                   // its beanstalk, and its colour
     Vector3 m_position;
@@ -70,12 +71,12 @@ public class NetClimber : NetObject
         action = state.action;
     }
 
-    public ClimberStateDTO State(int sequence)
+    public ClimberStateDTO State(int sequence, bool finished)
     {
         return new ClimberStateDTO
         {
             sequence = sequence, id = id, x = m_position.x, y = m_position.y, z = m_position.z, rotY = m_rotY,
-            level = level, action = action,
+            level = level, action = action, finished = finished,
         };
     }
 
@@ -89,6 +90,7 @@ public class NetClimber : NetObject
         w.Write(level);
         w.Write((byte)action);
         w.Write((byte)seeds);
+        w.Write(playerName);
     }
 
     public override void Read(BinaryReader r)
@@ -99,6 +101,7 @@ public class NetClimber : NetObject
         int newLevel = r.ReadInt32();
         ClimberAction newAction = (ClimberAction)r.ReadByte();
         seeds = r.ReadByte();
+        playerName = r.ReadString();
 
         if (!m_placed || column != m_column) SetColumn(column);
         if (isMine) return;

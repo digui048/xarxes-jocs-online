@@ -19,13 +19,16 @@ public class SocketsUDPClient : MonoBehaviour
     public int level = 1;
     public List<Pokemon> pokemons = new List<Pokemon> { new Pokemon { name = "Pikachu" }, new Pokemon { name = "Charmander" } };
 
-    const float PingInterval = 1f;    // seconds
+    const float PingInterval = 0.25f; // seconds. On a bad network many are lost, and silence means disconnected
+    const float HelloInterval = 1f;   // seconds
     const float ServerTimeout = 5f;   // seconds of silence before the server counts as gone
     const float MaxClockStep = 0.5f;  // seconds
 
     public List<string> CurrentPlayers { get; } = new List<string>();
     public Dictionary<string, PlayerDTO2> PlayerData { get; } = new Dictionary<string, PlayerDTO2>();
     public GameStartDTO CurrentGame { get; private set; }
+    public float RoundEnd { get; private set; }     // on Time.time
+    public string PlayerName { get; private set; }  // the server can change the one we asked for
     public int PlayerId { get; private set; }   // the server gives it in Welcome
     public int PingMs { get; private set; }
     public string RefuseReason { get; private set; }   // null if the server did not refuse us
@@ -79,7 +82,7 @@ public class SocketsUDPClient : MonoBehaviour
         m_welcomed = false;
         m_hasPlayers = false;
         m_serverEndPoint = null;
-        m_pingTimer = PingInterval;   // the first Hello goes out at once
+        m_pingTimer = HelloInterval;   // the first Hello goes out at once
         PingMs = 0;
         RefuseReason = null;
 
@@ -143,11 +146,12 @@ public class SocketsUDPClient : MonoBehaviour
         if (m_serverEndPoint == null) return;
 
         m_pingTimer += Time.unscaledDeltaTime;   // unscaled so timeScale 0 does not stop the pings
-        if (m_pingTimer < PingInterval) return;
+        bool inRoom = m_welcomed && m_hasPlayers;
+        if (m_pingTimer < (inRoom ? PingInterval : HelloInterval)) return;
         m_pingTimer = 0f;
 
         // Any of the answers can be lost, so the Hello is repeated until both have arrived
-        if (m_welcomed && m_hasPlayers) SendPacket(Messages.Ping(new PingDTO { time = Now(), pingMs = PingMs }));
+        if (inRoom) SendPacket(Messages.Ping(new PingDTO { time = Now(), pingMs = PingMs }));
         else SendPacket(Messages.Hello(new HelloDTO { version = Messages.GameVersion, player = MyData() }));
     }
 
@@ -305,6 +309,7 @@ public class SocketsUDPClient : MonoBehaviour
 
         m_welcomed = true;
         PlayerId = welcome.playerId;
+        PlayerName = welcome.name;
         Log("[CLIENT] Welcome, I am player " + welcome.playerId + ", " + welcome.name);
         if (OnWelcome != null) OnWelcome(welcome);
     }
@@ -324,10 +329,13 @@ public class SocketsUDPClient : MonoBehaviour
 
     void OnGameStart(GameStartDTO game)
     {
-        // The server sends every GameStart more than once
-        if (CurrentGame.climbers != null && game.seed == CurrentGame.seed) return;
+        if (!m_welcomed) return;   // they can arrive in the other order, the server will repeat it
+
+        SendPacket(Messages.Ready(new ReadyDTO { seed = game.seed }));
+        if (game.seed == CurrentGame.seed) return;
 
         CurrentGame = game;
+        RoundEnd = Time.time + game.timeLeft;
         Log("[CLIENT] Round started, the ID of my capsule is " + game.yourId);
         if (OnGameStarted != null) OnGameStarted(game);
     }
@@ -338,6 +346,7 @@ public class SocketsUDPClient : MonoBehaviour
         {
             string names = text.Substring("PLAYERS:".Length);
 
+            bool changed = string.Join(",", CurrentPlayers) != names;
             CurrentPlayers.Clear();
             if (names.Length > 0) CurrentPlayers.AddRange(names.Split(','));   // "" would give one empty name
 
@@ -348,7 +357,7 @@ public class SocketsUDPClient : MonoBehaviour
 
             m_hasPlayers = true;
 
-            Log("[CLIENT] Players: " + names);
+            if (changed) Log("[CLIENT] Players: " + names);
             if (OnPlayersUpdated != null) OnPlayersUpdated(CurrentPlayers);
         }
         else

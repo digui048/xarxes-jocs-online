@@ -2,7 +2,7 @@ using System.Collections.Generic;
 using UnityEngine;
 
 // The scenery of a round: a beanstalk per player, all of them the same. It is not replicated, every PC
-// builds it from the seed
+// builds each one from the seed when it sees a capsule that needs it
 public class Beanstalks
 {
     public const int Levels = 100;
@@ -18,18 +18,29 @@ public class Beanstalks
     static readonly Color GroundColor = new Color(0.45f, 0.3f, 0.2f);
 
     readonly int[] m_sides;
-    readonly int m_columns;
+    readonly HashSet<int> m_built = new HashSet<int>();
     readonly Material m_baseMaterial;
     readonly Dictionary<Color, Material> m_materials = new Dictionary<Color, Material>();
 
-    public Beanstalks(int seed, int columns, Material baseMaterial)
+    public float Left { get; private set; }    // of the ones already built
+    public float Right { get; private set; }
+
+    public Beanstalks(int seed, Material baseMaterial)
     {
         m_sides = LeafSides(seed, Levels);
-        m_columns = columns;
         m_baseMaterial = baseMaterial;
+    }
 
-        Block(PrimitiveType.Cube, new Vector3(0f, -0.1f, 0f), new Vector3(columns * ColumnSpacing + 4f, 0.2f, 4f), GroundColor);
-        for (int column = 0; column < columns; column++) BuildColumn(column);
+    public void Build(int column)
+    {
+        if (!m_built.Add(column)) return;
+
+        float x = ColumnX(column);
+        Left = Mathf.Min(Left, x);
+        Right = Mathf.Max(Right, x);
+
+        Block(PrimitiveType.Cube, new Vector3(x, -0.1f, 0f), new Vector3(ColumnSpacing, 0.2f, 4f), GroundColor);
+        BuildStalk(x);
     }
 
     // -1 left, 1 right. Never more than 3 leaves in a row on one side
@@ -66,14 +77,15 @@ public class Beanstalks
         return new Vector3(x + Side(level) * LeafOffset, level * LevelHeight + LeafThickness / 2f + ClimberHalfHeight, 0f);
     }
 
-    float ColumnX(int column)
+    // The first one in the middle, then one to each side: 0, 1, -1, 2, -2... A new one moves nobody
+    static float ColumnX(int column)
     {
-        return (column - (m_columns - 1) / 2f) * ColumnSpacing;
+        int steps = (column + 1) / 2;
+        return (column % 2 == 1 ? steps : -steps) * ColumnSpacing;
     }
 
-    void BuildColumn(int column)
+    void BuildStalk(float x)
     {
-        float x = ColumnX(column);
         float top = Levels * LevelHeight;
 
         Block(PrimitiveType.Cylinder, new Vector3(x, top / 2f, 0f), new Vector3(0.25f, top / 2f, 0.25f), StalkColor);

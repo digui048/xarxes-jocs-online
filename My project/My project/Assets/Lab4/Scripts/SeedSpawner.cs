@@ -35,6 +35,7 @@ public class SeedSpawner : MonoBehaviour
 
     public void AddClimber(NetClimber climber)
     {
+        m_climbers.RemoveAll(c => c == null);   // the ones who left
         m_climbers.Add(climber);
     }
 

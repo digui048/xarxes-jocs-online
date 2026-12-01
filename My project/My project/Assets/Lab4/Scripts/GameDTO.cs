@@ -1,13 +1,6 @@
 using System;
 using System.Collections.Generic;
 
-[Serializable]
-public struct ClimberDTO
-{
-    public int id;   // network ID of its capsule, as in the rest of the messages
-    public string name;
-}
-
 // What each player tells the server about its own capsule
 [Serializable]
 public struct ClimberStateDTO
@@ -20,26 +13,27 @@ public struct ClimberStateDTO
     public float rotY;
     public int level;
     public ClimberAction action;
+    public bool finished;   // its time is up, this is the last level it reached
 }
 
 [Serializable]
 public struct GameStartDTO
 {
-    public int seed;
-    public float duration;
-    public int yourId;
-    public List<ClimberDTO> climbers;
+    public int seed;         // of the beanstalks, and it tells one round from another
+    public float timeLeft;   // seconds
+    public int yourId;       // network ID of your capsule, 0 if you only watch
 }
 
 [Serializable]
 public struct ResultDTO
 {
-    public int id;
+    public string name;
     public int metres;
 }
 
 [Serializable]
 public struct GameOverDTO
 {
+    public int seed;
     public List<ResultDTO> results;   // highest first
 }

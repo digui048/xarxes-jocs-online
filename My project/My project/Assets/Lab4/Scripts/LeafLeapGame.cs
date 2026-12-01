@@ -25,10 +25,14 @@ public class LeafLeapGame : MonoBehaviour
     const float SuperJumpArc = 1.6f;
 
     const float SendInterval = 0.05f;        // 20 states per second
-    const float ResultsGrace = 0.5f;         // seconds the host waits after the end for the last states
+    const float MaxResultsWait = 2f;         // seconds the host waits after the end for the last states
+    const float MinTimeToPlay = 5f;          // who joins with less than this only watches until the next round
     const float ResultsRepeat = 1f;          // seconds between copies of the results
     const float RankingInterval = 0.2f;
     const float CameraAbove = 3f;
+    const float CameraDistance = 12f;
+    const float CameraMargin = 2.5f;         // to each side of the beanstalks
+    const float CameraSpeed = 5f;
     const float FacingCamera = 180f;
 
     static readonly Color ChargingColor = new Color(0.3f, 0.8f, 1f);
@@ -62,13 +66,12 @@ public class LeafLeapGame : MonoBehaviour
     bool m_leaving;
 
     Phase m_phase = Phase.Playing;
-    float m_roundStart;
+    float m_roundEnd;
     GameOverDTO m_results;
     float m_nextResults;
     float m_nextRanking;
 
     NetClimber m_me;
-    int m_myColumn;
     int m_level;                 // 0 is the ground
     ClimberAction m_action;
     int m_streak;
@@ -98,56 +101,66 @@ public class LeafLeapGame : MonoBehaviour
             return;
         }
 
-        m_game = m_server != null ? m_server.NewRound(RoundTime) : m_client.CurrentGame;
-        m_stalks = new Beanstalks(m_game.seed, m_game.climbers.Count, baseMaterial);
-
-        if (m_server != null) StartRound();
-        else
-        {
-            worldClient.Begin(m_client, netPrefabs);
-            m_client.OnGameStarted += OnNewRound;
-        }
+        if (m_server != null) StartAsHost();
+        else StartAsClient();
         m_client.OnGameOver += OnGameOver;
 
-        m_myColumn = m_game.climbers.FindIndex(c => c.id == m_game.yourId);
-        if (m_myColumn < 0)
-        {
-            BackToMenu("The connection with the server was lost");
-            return;
-        }
-
-        m_jumpFrom = m_jumpTo = m_stalks.Stand(m_myColumn, 0);
-        gameCamera.transform.position = new Vector3(0f, m_jumpTo.y + CameraAbove, -12f);
-        m_roundStart = Time.time;
+        gameCamera.transform.position = new Vector3(0f, CameraAbove, -CameraDistance);
         resultsPanel.SetActive(false);
         ShowInfo();
     }
 
     void OnDestroy()
     {
+        if (m_server != null) m_server.OnPlayerJoined -= OnPlayerJoined;
         if (m_client == null) return;
         m_client.OnGameOver -= OnGameOver;
         m_client.OnGameStarted -= OnNewRound;
     }
 
-    // Host only: creates a capsule for everybody in the room, and tells each one which is theirs
-    void StartRound()
+    void StartAsHost()
     {
+        m_game = m_server.NewRound(RoundTime);
+        m_roundEnd = m_server.RoundEnd;
+        m_stalks = new Beanstalks(m_game.seed, baseMaterial);
+
         worldServer.Begin(m_server, netPrefabs);
         seedSpawner.Begin(worldServer, m_stalks);
-        for (int column = 0; column < m_game.climbers.Count; column++)
-        {
-            NetClimber climber = (NetClimber)worldServer.Spawn(ClimberType);
-            climber.SetColumn(column);
-            climber.SetPose(m_stalks.Stand(column, 0), FacingCamera);
-            seedSpawner.AddClimber(climber);
+        foreach (ClientProxy player in m_server.Clients) AddPlayer(player);
+        m_server.OnPlayerJoined += OnPlayerJoined;
+    }
 
-            ClientProxy player = m_server.Clients[column];
-            player.objectId = climber.id;
-            m_game.climbers[column] = new ClimberDTO { id = climber.id, name = player.Name };
-            if (player.playerId == m_client.PlayerId) m_game.yourId = climber.id;
-        }
-        m_server.StartRound(m_game);
+    void StartAsClient()
+    {
+        m_game = m_client.CurrentGame;
+        m_roundEnd = m_client.RoundEnd;
+        m_stalks = new Beanstalks(m_game.seed, baseMaterial);
+
+        worldClient.Begin(m_client, netPrefabs);
+        m_client.OnGameStarted += OnNewRound;
+    }
+
+    // Host only: somebody joined in the middle of the round
+    void OnPlayerJoined(ClientProxy player)
+    {
+        if (m_phase == Phase.Playing && m_roundEnd - Time.time >= MinTimeToPlay) AddPlayer(player);
+    }
+
+    // Host only: a capsule, on the first beanstalk that nobody is using
+    void AddPlayer(ClientProxy player)
+    {
+        List<NetClimber> climbers = Climbers();
+        int column = 0;
+        while (climbers.Exists(c => c.Column == column)) column++;
+
+        NetClimber climber = (NetClimber)worldServer.Spawn(ClimberType);
+        climber.playerName = player.Name;
+        climber.SetColumn(column);
+        climber.SetPose(m_stalks.Stand(column, 0), FacingCamera);
+        seedSpawner.AddClimber(climber);
+
+        player.objectId = climber.id;
+        if (player.playerId == m_client.PlayerId) m_game.yourId = climber.id;
     }
 
     void Update()
@@ -159,7 +172,9 @@ public class LeafLeapGame : MonoBehaviour
             return;
         }
 
-        float timeLeft = m_game.duration - (Time.time - m_roundStart);
+        foreach (NetClimber climber in Climbers()) m_stalks.Build(climber.Column);
+
+        float timeLeft = m_roundEnd - Time.time;
         bool ready = FindMyClimber();
         if (m_phase == Phase.Playing)
         {
@@ -181,8 +196,8 @@ public class LeafLeapGame : MonoBehaviour
         {
             MoveMe();
             SendState();
-            FollowWithCamera();
         }
+        FollowWithCamera();
         ShowCharge();
         ShowRanking();
         timerText.text = m_phase == Phase.Playing ? "0:" + Mathf.CeilToInt(timeLeft).ToString("00") : "";
@@ -198,6 +213,8 @@ public class LeafLeapGame : MonoBehaviour
 
         m_me = go.GetComponent<NetClimber>();
         m_me.isMine = true;
+        m_jumpFrom = m_jumpTo = m_stalks.Stand(m_me.Column, m_level);
+        ShowInfo();
         return true;
     }
 
@@ -233,29 +250,32 @@ public class LeafLeapGame : MonoBehaviour
 
     // ---------------------------------------------------------------------------------- round
 
-    // Only the host decides who won, from its own world. It waits a moment after the end for the
-    // last states, and repeats the results in case a datagram is lost
+    // Only the host decides who won, from its own world. It waits for the last state of everybody, but
+    // not forever, and repeats the results in case a datagram is lost
     void DecideRound(float timeLeft)
     {
-        if (timeLeft > -ResultsGrace || Time.time < m_nextResults) return;
+        if (timeLeft > 0f || Time.time < m_nextResults) return;
+        if (m_results.results == null)
+        {
+            if (timeLeft > -MaxResultsWait && !worldServer.EverybodyFinished(m_game.yourId)) return;
+            worldServer.ApplyStates();   // the last ones may still be waiting for the next tick
+            m_results = ComputeResults();
+        }
 
-        if (m_results.results == null) m_results = ComputeResults();
         m_server.BroadcastGameOver(m_results);
         m_nextResults = Time.time + ResultsRepeat;
     }
 
     GameOverDTO ComputeResults()
     {
-        List<ResultDTO> results = new List<ResultDTO>();
-        foreach (NetClimber climber in Climbers())
-            results.Add(new ResultDTO { id = climber.id, metres = climber.level * MetresPerLeaf });
-        return new GameOverDTO { results = results };
+        List<ResultDTO> results = Climbers().ConvertAll(
+            c => new ResultDTO { name = c.playerName, metres = c.level * MetresPerLeaf });
+        return new GameOverDTO { seed = m_game.seed, results = results };
     }
 
     void OnGameOver(GameOverDTO results)
     {
-        // Late copies from the round before have the IDs of that round
-        if (!results.results.TrueForAll(r => m_game.climbers.Exists(c => c.id == r.id))) return;
+        if (results.seed != m_game.seed) return;   // a late copy from the round before
 
         m_phase = Phase.Results;
         ShowInfo();
@@ -267,8 +287,8 @@ public class LeafLeapGame : MonoBehaviour
         for (int i = 0; i < results.results.Count; i++)
         {
             ResultDTO r = results.results[i];
-            lines.Add((i + 1) + ".   " + NameOf(r.id) + "   " + r.metres + " m");
-            if (r.metres == results.results[0].metres) winners.Add(NameOf(r.id));
+            lines.Add((i + 1) + ".   " + r.name + "   " + r.metres + " m");
+            if (r.metres == results.results[0].metres) winners.Add(r.name);
         }
         lines.Add("");
         if (winners.Count == 1) lines.Add(winners[0] + " wins!");
@@ -281,10 +301,11 @@ public class LeafLeapGame : MonoBehaviour
     List<NetClimber> Climbers()
     {
         List<NetClimber> climbers = new List<NetClimber>();
-        foreach (ClimberDTO c in m_game.climbers)
+        foreach (int id in Linking.Ids)
         {
-            GameObject go = Linking.Find(c.id);
-            if (go != null) climbers.Add(go.GetComponent<NetClimber>());
+            GameObject go = Linking.Find(id);
+            NetClimber climber = go != null ? go.GetComponent<NetClimber>() : null;
+            if (climber != null) climbers.Add(climber);
         }
         climbers.Sort((a, b) => b.level.CompareTo(a.level));
         return climbers;
@@ -357,7 +378,7 @@ public class LeafLeapGame : MonoBehaviour
     {
         m_action = action;
         m_jumpFrom = m_me.transform.position;
-        m_jumpTo = m_stalks.Stand(m_myColumn, target);
+        m_jumpTo = m_stalks.Stand(m_me.Column, target);
         m_jumpArc = arc;
         m_jumpStart = Time.time;
         m_jumpDuration = duration;
@@ -382,22 +403,35 @@ public class LeafLeapGame : MonoBehaviour
         if (m_server != null || Time.time < m_nextSend) return;
 
         m_nextSend = Mathf.Max(m_nextSend + SendInterval, Time.time);
-        m_client.SendState(m_me.State(m_sequence++));
+        m_client.SendState(m_me.State(m_sequence++, m_phase != Phase.Playing));
     }
 
     // -------------------------------------------------------------------------------------- view
 
+    // Follows my capsule, or the highest one if I am only watching, as far as needed to see every beanstalk
     void FollowWithCamera()
     {
-        Vector3 position = gameCamera.transform.position;
-        position.y = Mathf.Lerp(position.y, m_me.transform.position.y + CameraAbove, 1f - Mathf.Exp(-5f * Time.deltaTime));
-        gameCamera.transform.position = position;
+        NetClimber target = m_me;
+        if (target == null)
+        {
+            List<NetClimber> climbers = Climbers();
+            if (climbers.Count == 0) return;
+            target = climbers[0];
+        }
+
+        float halfWidth = (m_stalks.Right - m_stalks.Left) / 2f + CameraMargin;
+        float widthPerMetre = Mathf.Tan(gameCamera.fieldOfView * Mathf.Deg2Rad / 2f) * gameCamera.aspect;
+        Vector3 goal = new Vector3((m_stalks.Left + m_stalks.Right) / 2f, target.transform.position.y + CameraAbove,
+            -Mathf.Max(CameraDistance, halfWidth / widthPerMetre));
+
+        gameCamera.transform.position = Vector3.Lerp(gameCamera.transform.position, goal, 1f - Mathf.Exp(-CameraSpeed * Time.deltaTime));
     }
 
     void ShowInfo()
     {
-        string text = "Leaf Leap   -   you are the " + NetClimber.ColorName(m_myColumn) +
-            " capsule   -   " + m_level * MetresPerLeaf + " m";
+        string text = "Leaf Leap";
+        if (m_me != null) text += "   -   you are the " + NetClimber.ColorName(m_me.Column) + " capsule   -   " + m_level * MetresPerLeaf + " m";
+        else if (m_game.yourId == 0) text += "   -   you are watching, you play the next round";
         if (m_phase == Phase.TimeUp) text += "   -   time is up!";
         infoText.text = text;
     }
@@ -405,8 +439,9 @@ public class LeafLeapGame : MonoBehaviour
     // The bar fills with every right jump and pulses once the super jump is ready
     void ShowCharge()
     {
-        chargePanel.gameObject.SetActive(m_phase == Phase.Playing);
-        if (m_phase != Phase.Playing) return;
+        bool playing = m_phase == Phase.Playing && m_game.yourId != 0;
+        chargePanel.gameObject.SetActive(playing);
+        if (!playing) return;
 
         int steps = m_charged ? ChargeSteps : m_streak + m_seedCharge;
         float fill = (float)steps / ChargeSteps;
@@ -443,13 +478,6 @@ public class LeafLeapGame : MonoBehaviour
     string RankingLine(NetClimber c)
     {
         string seeds = c.seeds == 0 ? "" : "   " + c.seeds + (c.seeds == 1 ? " seed" : " seeds");
-        return NameOf(c.id) + "   " + c.level * MetresPerLeaf + " m" + seeds;
-    }
-
-    string NameOf(int id)
-    {
-        foreach (ClimberDTO climber in m_game.climbers)
-            if (climber.id == id) return climber.name;
-        return "?";
+        return c.playerName + "   " + c.level * MetresPerLeaf + " m" + seeds;
     }
 }

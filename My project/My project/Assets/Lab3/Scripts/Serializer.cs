@@ -35,6 +35,7 @@ public static class Serializer
         writer.Write(dto.rotY);
         writer.Write(dto.level);
         writer.Write((byte)dto.action);
+        writer.Write(dto.finished);
 
         return stream.ToArray();
     }
@@ -52,6 +53,7 @@ public static class Serializer
         dto.rotY = reader.ReadSingle();
         dto.level = reader.ReadInt32();
         dto.action = (ClimberAction)reader.ReadByte();
+        dto.finished = reader.ReadBoolean();
 
         return dto;
     }
@@ -62,14 +64,8 @@ public static class Serializer
         BinaryWriter writer = new BinaryWriter(stream);
 
         writer.Write(dto.seed);
-        writer.Write(dto.duration);
+        writer.Write(dto.timeLeft);
         writer.Write(dto.yourId);
-        writer.Write(dto.climbers.Count);
-        foreach (ClimberDTO climber in dto.climbers)
-        {
-            writer.Write(climber.id);
-            writer.Write(climber.name);
-        }
 
         return stream.ToArray();
     }
@@ -78,19 +74,30 @@ public static class Serializer
     {
         BinaryReader reader = new BinaryReader(new MemoryStream(data));
         GameStartDTO dto = new GameStartDTO();
-        dto.climbers = new List<ClimberDTO>();
 
         dto.seed = reader.ReadInt32();
-        dto.duration = reader.ReadSingle();
+        dto.timeLeft = reader.ReadSingle();
         dto.yourId = reader.ReadInt32();
-        int count = reader.ReadInt32();
-        for (int i = 0; i < count; i++)
-        {
-            ClimberDTO climber = new ClimberDTO();
-            climber.id = reader.ReadInt32();
-            climber.name = reader.ReadString();
-            dto.climbers.Add(climber);
-        }
+
+        return dto;
+    }
+
+    public static byte[] Serialize(ReadyDTO dto)
+    {
+        MemoryStream stream = new MemoryStream();
+        BinaryWriter writer = new BinaryWriter(stream);
+
+        writer.Write(dto.seed);
+
+        return stream.ToArray();
+    }
+
+    public static ReadyDTO DeserializeReady(byte[] data)
+    {
+        BinaryReader reader = new BinaryReader(new MemoryStream(data));
+        ReadyDTO dto = new ReadyDTO();
+
+        dto.seed = reader.ReadInt32();
 
         return dto;
     }
@@ -100,10 +107,11 @@ public static class Serializer
         MemoryStream stream = new MemoryStream();
         BinaryWriter writer = new BinaryWriter(stream);
 
+        writer.Write(dto.seed);
         writer.Write(dto.results.Count);
         foreach (ResultDTO result in dto.results)
         {
-            writer.Write(result.id);
+            writer.Write(result.name);
             writer.Write(result.metres);
         }
 
@@ -116,11 +124,12 @@ public static class Serializer
         GameOverDTO dto = new GameOverDTO();
         dto.results = new List<ResultDTO>();
 
+        dto.seed = reader.ReadInt32();
         int count = reader.ReadInt32();
         for (int i = 0; i < count; i++)
         {
             ResultDTO result = new ResultDTO();
-            result.id = reader.ReadInt32();
+            result.name = reader.ReadString();
             result.metres = reader.ReadInt32();
             dto.results.Add(result);
         }

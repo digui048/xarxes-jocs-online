@@ -72,7 +72,7 @@ public class GameDebug : MonoBehaviour
     void ShowState()
     {
         NetDebugOverlay.NetworkedObjects = game.Linking.Count;
-        Line("Me", m_client.userName + ", player " + m_client.PlayerId + ", object " + game.MyId + ", ping " + m_client.PingMs + " ms");
+        Line("Me", m_client.PlayerName + ", player " + m_client.PlayerId + ", object " + game.MyId + ", ping " + m_client.PingMs + " ms");
 
         if (m_server != null)
             foreach (ClientProxy c in m_server.Clients)
