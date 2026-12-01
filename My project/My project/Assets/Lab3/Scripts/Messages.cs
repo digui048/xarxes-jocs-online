@@ -5,7 +5,7 @@ using System.IO;
 // Every packet: one MsgType byte, then the content
 public static class Messages
 {
-    public const int GameVersion = 6;   // one more every time the messages change
+    public const int GameVersion = 7;   // one more every time the messages change
 
     public static byte[] Text(string text)
     {

@@ -726,8 +726,10 @@ MonoBehaviour:
   baseMaterial: {fileID: 2100000, guid: 91fadd4b2734b7b43a98141feddd1e73, type: 2}
   worldServer: {fileID: 1223994869}
   worldClient: {fileID: 1223994867}
+  seedSpawner: {fileID: 1223994871}
   netPrefabs:
   - {fileID: 6506250739346443427, guid: 9f71a2a52aa47ff4181772c01e16a643, type: 3}
+  - {fileID: 6124696666348354503, guid: f60d33f191cba5540acdf459ef6ed25c, type: 3}
 --- !u!4 &709043566
 Transform:
   m_ObjectHideFlags: 0
@@ -1330,6 +1332,7 @@ GameObject:
   - component: {fileID: 1223994869}
   - component: {fileID: 1223994868}
   - component: {fileID: 1223994867}
+  - component: {fileID: 1223994871}
   m_Layer: 0
   m_Name: World
   m_TagString: Untagged
@@ -1389,6 +1392,18 @@ Transform:
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &1223994871
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1223994866}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 34477c2a925f1f94cb9e52a63698d94c, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::SeedSpawner
 --- !u!1 &1245057116
 GameObject:
   m_ObjectHideFlags: 0

@@ -18,7 +18,8 @@ public class LeafLeapGame : MonoBehaviour
     const float FallTime = 0.35f;            // seconds, plus FallTimePerLevel for each leaf lost
     const float FallTimePerLevel = 0.04f;
     const float MissPenalty = 0.3f;          // seconds without control after a fall
-    const int ChargeStreak = 10;             // right jumps in a row that charge the super jump
+    const int ChargeSteps = 10;              // to charge the super jump: 1 for each right jump in a row...
+    const int SeedSteps = 3;                 // ...and 3 for each seed, which a wrong jump does not take away
     const int SuperJumpLeaves = 3;
     const float SuperJumpTime = 0.45f;
     const float SuperJumpArc = 1.6f;
@@ -49,6 +50,7 @@ public class LeafLeapGame : MonoBehaviour
 
     public WorldServer worldServer;
     public WorldClient worldClient;
+    public SeedSpawner seedSpawner;
     public List<GameObject> netPrefabs;   // the same list for the server and the clients
 
     enum Phase { Playing, TimeUp, Results }
@@ -70,6 +72,8 @@ public class LeafLeapGame : MonoBehaviour
     int m_level;                 // 0 is the ground
     ClimberAction m_action;
     int m_streak;
+    int m_seedCharge;
+    int m_seedsTaken;
     bool m_charged;
     float m_facing = FacingCamera;
     Vector3 m_jumpFrom;
@@ -130,11 +134,13 @@ public class LeafLeapGame : MonoBehaviour
     void StartRound()
     {
         worldServer.Begin(m_server, netPrefabs);
+        seedSpawner.Begin(worldServer, m_stalks);
         for (int column = 0; column < m_game.climbers.Count; column++)
         {
             NetClimber climber = (NetClimber)worldServer.Spawn(ClimberType);
             climber.SetColumn(column);
             climber.SetPose(m_stalks.Stand(column, 0), FacingCamera);
+            seedSpawner.AddClimber(climber);
 
             ClientProxy player = m_server.Clients[column];
             player.objectId = climber.id;
@@ -160,9 +166,14 @@ public class LeafLeapGame : MonoBehaviour
             if (timeLeft <= 0f)
             {
                 m_phase = Phase.TimeUp;
+                if (m_server != null) seedSpawner.Stop();
                 ShowInfo();
             }
-            else if (ready) ReadInput();
+            else if (ready)
+            {
+                TakeSeeds();
+                ReadInput();
+            }
         }
         if (m_server != null) DecideRound(timeLeft);
 
@@ -307,7 +318,7 @@ public class LeafLeapGame : MonoBehaviour
         if (hit)
         {
             m_streak++;
-            if (m_streak >= ChargeStreak) m_charged = true;
+            CheckCharge();
             StartJump(ClimberAction.Jump, target, JumpTime, JumpArc, 0f);
         }
         else
@@ -322,8 +333,24 @@ public class LeafLeapGame : MonoBehaviour
         int target = Mathf.Min(m_level + SuperJumpLeaves, Beanstalks.Levels);
         m_charged = false;
         m_streak = 0;
+        m_seedCharge = 0;
         m_facing = m_stalks.Side(target) * 90f;
         StartJump(ClimberAction.SuperJump, target, SuperJumpTime, SuperJumpArc, 0f);
+    }
+
+    // The server counts the seeds of every capsule, also the ones of this PC
+    void TakeSeeds()
+    {
+        if (m_me.seeds == m_seedsTaken) return;
+
+        m_seedCharge += (m_me.seeds - m_seedsTaken) * SeedSteps;
+        m_seedsTaken = m_me.seeds;
+        CheckCharge();
+    }
+
+    void CheckCharge()
+    {
+        if (m_streak + m_seedCharge >= ChargeSteps) m_charged = true;
     }
 
     void StartJump(ClimberAction action, int target, float duration, float arc, float stun)
@@ -381,7 +408,8 @@ public class LeafLeapGame : MonoBehaviour
         chargePanel.gameObject.SetActive(m_phase == Phase.Playing);
         if (m_phase != Phase.Playing) return;
 
-        float fill = m_charged ? 1f : (float)m_streak / ChargeStreak;
+        int steps = m_charged ? ChargeSteps : m_streak + m_seedCharge;
+        float fill = (float)steps / ChargeSteps;
         chargeFill.rectTransform.anchorMax = new Vector2(fill, 1f);
         chargeGlow.enabled = m_charged;
         if (m_charged)
@@ -395,21 +423,27 @@ public class LeafLeapGame : MonoBehaviour
         }
         else
         {
-            chargeText.text = "Super jump   " + m_streak + " / " + ChargeStreak;
+            chargeText.text = "Super jump   " + steps + " / " + ChargeSteps;
             chargeText.color = Color.white;
             chargeFill.color = ChargingColor;
             chargePanel.localScale = Vector3.one;
         }
     }
 
-    // The heights come from the replicated world
+    // The heights and the seeds come from the replicated world
     void ShowRanking()
     {
         rankingText.transform.parent.gameObject.SetActive(m_phase != Phase.Results);
         if (Time.time < m_nextRanking) return;
 
         m_nextRanking = Time.time + RankingInterval;
-        rankingText.text = string.Join("\n", Climbers().ConvertAll(c => NameOf(c.id) + "   " + c.level * MetresPerLeaf + " m"));
+        rankingText.text = string.Join("\n", Climbers().ConvertAll(RankingLine));
+    }
+
+    string RankingLine(NetClimber c)
+    {
+        string seeds = c.seeds == 0 ? "" : "   " + c.seeds + (c.seeds == 1 ? " seed" : " seeds");
+        return NameOf(c.id) + "   " + c.level * MetresPerLeaf + " m" + seeds;
     }
 
     string NameOf(int id)
