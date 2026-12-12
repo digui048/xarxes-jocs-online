@@ -5,8 +5,8 @@ using UnityEngine.InputSystem;
 // Feeds the debug overlay with what happens in the game. F1 shows and hides it
 public class GameDebug : MonoBehaviour
 {
-    const float MaxLatency = 0.5f;   // seconds
-    const float MaxJitter = 0.2f;    // seconds
+    const float MaxLatency = 0.3f;   // seconds
+    const float MaxJitter = 0.1f;    // seconds
     const float MaxLoss = 0.5f;      // 0 to 1
 
     // A new round loads the scene again, these have to survive it
@@ -72,12 +72,12 @@ public class GameDebug : MonoBehaviour
     void ShowState()
     {
         NetDebugOverlay.NetworkedObjects = game.Linking.Count;
-        Line("Me", m_client.PlayerName + ", player " + m_client.PlayerId + ", object " + game.MyId + ", ping " + m_client.PingMs + " ms");
+        Line("Me", m_client.PlayerName + ", player " + m_client.PlayerId + ", object " + game.MyId + ", " + Quality(m_client.PingMs, m_client.Connection));
 
         if (m_server != null)
             foreach (ClientProxy c in m_server.Clients)
                 Line("Client " + c.playerId, c.Name + ", " + c.address + ", object " + c.objectId +
-                    ", ping " + c.pingMs + " ms, silent " + m_server.SilenceOf(c).ToString("0.0") + " s");
+                    ", " + Quality(c.pingMs, c.connection) + ", silent " + m_server.SilenceOf(c).ToString("0.0") + " s");
 
         foreach (int id in game.Linking.Ids)
         {
@@ -87,6 +87,12 @@ public class GameDebug : MonoBehaviour
             Line("Object " + id, "type " + go.GetComponent<NetObject>().type + ", " + go.name + " " + go.transform.position.ToString("0.0"));
             NetDebugOverlay.Label(go, id.ToString());
         }
+    }
+
+    static string Quality(int pingMs, Connection connection)
+    {
+        return "ping " + pingMs + " ms, rtt " + Mathf.RoundToInt(connection.delivery.rtt * 1000f) +
+            " ms, loss " + Mathf.RoundToInt(connection.delivery.Loss * 100f) + " %";
     }
 
     void Line(string key, string text)

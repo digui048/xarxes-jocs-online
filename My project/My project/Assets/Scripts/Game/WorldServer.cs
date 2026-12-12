@@ -6,11 +6,8 @@ using UnityEngine;
 // them to everybody
 public class WorldServer : MonoBehaviour
 {
-    const float TickInterval = 0.05f;   // 20 ticks per second
-
     SocketsUDPServer m_server;
     List<GameObject> m_prefabs;   // index = type
-    float m_nextTick;
 
     public LinkingContext Linking { get { return m_server != null ? m_server.Linking : null; } }
 
@@ -18,6 +15,7 @@ public class WorldServer : MonoBehaviour
     {
         m_server = server;
         m_prefabs = prefabs;
+        m_server.OnTick += Tick;
         m_server.OnPlayerJoined += OnPlayerJoined;
         m_server.OnPlayerGone += OnPlayerGone;
     }
@@ -27,6 +25,7 @@ public class WorldServer : MonoBehaviour
     {
         if (m_server == null) return;
 
+        m_server.OnTick -= Tick;
         m_server.OnPlayerJoined -= OnPlayerJoined;
         m_server.OnPlayerGone -= OnPlayerGone;
         foreach (int id in Linking.Ids.ToList()) Despawn(id);
@@ -71,19 +70,11 @@ public class WorldServer : MonoBehaviour
         return true;
     }
 
-    void Update()
-    {
-        if (m_server == null || Time.time < m_nextTick) return;
-
-        m_nextTick = Mathf.Max(m_nextTick + TickInterval, Time.time);
-        Tick();
-    }
-
     void Tick()
     {
         ApplyStates();
         foreach (int id in Linking.Ids) m_server.Replication.MarkUpdate(id);
-        foreach (byte[] packet in m_server.Replication.WritePackets()) m_server.BroadcastPacket(packet);
+        foreach (byte[] message in m_server.Replication.WritePackets()) m_server.Broadcast(message);
     }
 
     public void ApplyStates()

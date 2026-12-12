@@ -16,10 +16,12 @@ public class SocketsUDPServer : MonoBehaviour
     const int MaxNameLength = 16;
     const int MaxPacketSize = 64 * 1024;
     const float MaxClockStep = 0.5f;          // seconds
+    const float TickInterval = 0.05f;         // seconds, every client gets one packet per tick
     const float StartInterval = 0.2f;         // seconds between copies of GameStart, until the client says it is in
     const float PlayersInterval = 2f;         // seconds between copies of the player list in the waiting room
 
-    struct Packet { public byte[] data; public EndPoint from; }
+    // time: when it arrived, taken on the network thread
+    struct Packet { public byte[] data; public EndPoint from; public int time; }
 
     Socket m_socket;
     UdpSender m_sender;
@@ -31,12 +33,14 @@ public class SocketsUDPServer : MonoBehaviour
     float m_clock;
     int m_nextId;
     int m_roundSeed;   // 0 in the waiting room
+    float m_nextTick;
     float m_nextStart;
     float m_nextPlayers;
 
     public bool IsRunning { get { return m_running; } }
     public bool IsListening { get { return m_running && m_listening; } }
 
+    public event Action OnTick;   // the last moment to add messages to the packets of this tick
     public event Action<ClientProxy> OnPlayerJoined;
     public event Action<ClientProxy, string> OnPlayerGone;   // who, and "left" or "timed out"
 
@@ -95,14 +99,16 @@ public class SocketsUDPServer : MonoBehaviour
 
         Packet packet;
         while (m_inbox.TryDequeue(out packet))
-            OnPacketReceived(packet.data, packet.from);
+            OnPacketReceived(packet.data, packet.from, packet.time);
 
-        // After the queue, so the pings waiting in it already count
+        // After the queue, so the packets waiting in it already count
         if (m_running) CheckTimeouts();
 
-        if (m_running && m_roundSeed != 0) SendGameStarts();
-        else if (m_running) RepeatPlayers();
-
+        if (m_running && Time.unscaledTime >= m_nextTick)
+        {
+            m_nextTick = Mathf.Max(m_nextTick + TickInterval, Time.unscaledTime);
+            Tick();
+        }
         SendDelayed();
     }
 
@@ -124,11 +130,33 @@ public class SocketsUDPServer : MonoBehaviour
         ReceiveLoop();
     }
 
-    public void SendPacket(byte[] payload, EndPoint to)
+    void Tick()
     {
-        if (m_sender == null || to == null || payload == null) return;
+        if (m_roundSeed != 0) SendGameStarts();
+        else RepeatPlayers();
 
-        try { m_sender.Send(payload, to); }
+        if (OnTick != null) OnTick();
+        foreach (ClientProxy c in m_clients)
+        {
+            AnswerPing(c);
+            SendPacket(c.connection.WritePacket(), c.address);
+        }
+    }
+
+    void AnswerPing(ClientProxy client)
+    {
+        if (client.ping == null) return;
+
+        int waited = Connection.Now() - client.pingArrived;
+        client.connection.Send(Messages.Pong(new PongDTO { time = client.ping.Value.time, waited = waited }));
+        client.ping = null;
+    }
+
+    void SendPacket(byte[] packet, EndPoint to)
+    {
+        if (m_sender == null) return;
+
+        try { m_sender.Send(packet, to); }
         catch (SocketException e) { Debug.Log("[SERVER] Send failed: " + e.SocketErrorCode); }
         catch (ObjectDisposedException) { }
     }
@@ -163,10 +191,10 @@ public class SocketsUDPServer : MonoBehaviour
             catch (ObjectDisposedException) { return; }
             if (received == 0) continue;
 
-            byte[] payload = new byte[received];
-            Array.Copy(buffer, payload, received);
+            byte[] data = new byte[received];
+            Array.Copy(buffer, data, received);
 
-            m_inbox.Enqueue(new Packet { data = payload, from = from });
+            m_inbox.Enqueue(new Packet { data = data, from = from, time = Connection.Now() });
         }
     }
 
@@ -190,48 +218,71 @@ public class SocketsUDPServer : MonoBehaviour
         return socket.ReceiveFrom(buffer, ref from);
     }
 
-    void OnPacketReceived(byte[] data, EndPoint from)
+    void OnPacketReceived(byte[] data, EndPoint from, int time)
     {
         NetDebugOverlay.CountReceived(data.Length);
 
-        // Any message proves the client is alive, not only Ping
         ClientProxy client = FindClient(from);
-        if (client != null) client.lastSeen = m_clock;
+        if (client == null)
+        {
+            OnStrangerPacket(data, from);
+            return;
+        }
 
+        // Any packet proves that the client is alive
+        client.lastSeen = m_clock;
+        foreach (byte[] message in client.connection.ReadPacket(data)) OnMessageReceived(message, client, time);
+    }
+
+    // Only a Hello can come from somebody who is not in the room. A player who was dropped gets no answer,
+    // and times out on its side too
+    void OnStrangerPacket(byte[] data, EndPoint from)
+    {
+        Connection connection = new Connection();
+        foreach (byte[] message in connection.ReadPacket(data))
+        {
+            MsgType msgType;
+            BinaryReader reader;
+            HelloDTO hello;
+            if (!Messages.Open(message, out msgType, out reader) || msgType != MsgType.Hello) continue;
+            if (Messages.ReadHello(reader, out hello)) OnHello(hello, from, connection);
+            else Debug.Log("[SERVER] Dropped a broken Hello message from " + from);
+            return;
+        }
+    }
+
+    void OnMessageReceived(byte[] message, ClientProxy client, int time)
+    {
         MsgType msgType;
         BinaryReader reader;
-        if (!Messages.Open(data, out msgType, out reader))
+        if (!Messages.Open(message, out msgType, out reader))
         {
-            Debug.Log("[SERVER] Dropped a packet of an unknown type from " + from + " (" + data.Length + " bytes)");
+            Debug.Log("[SERVER] Dropped a message of an unknown type from " + client.Name + " (" + message.Length + " bytes)");
             return;
         }
 
         switch (msgType)
         {
             case MsgType.Hello:
-                HelloDTO hello;
-                if (Messages.ReadHello(reader, out hello)) OnHello(hello, from, client);
-                else Debug.Log("[SERVER] Dropped a broken Hello message from " + from);
+                Welcome(client);   // it repeats it until it gets the answer
                 break;
             case MsgType.Ping:
-                // A player who was dropped gets no answer, and times out on its side too
                 PingDTO ping;
-                if (client != null && Messages.ReadPing(reader, out ping))
-                {
-                    client.pingMs = ping.pingMs;
-                    SendPacket(Messages.Pong(ping), from);
-                }
+                if (!Messages.ReadPing(reader, out ping)) break;
+                client.pingMs = ping.pingMs;
+                client.ping = ping;
+                client.pingArrived = time;
                 break;
             case MsgType.Ready:
                 ReadyDTO ready;
-                if (client != null && Messages.ReadReady(reader, out ready)) client.readySeed = ready.seed;
+                if (Messages.ReadReady(reader, out ready)) client.readySeed = ready.seed;
                 break;
             case MsgType.Text:
-                if (client != null && Messages.ReadText(reader) == "LEAVE:") RemoveClient(client, "left");
+                if (Messages.ReadText(reader) == "LEAVE:") RemoveClient(client, "left");
                 break;
             case MsgType.ClimberState:
                 ClimberStateDTO state;
-                if (client != null && Messages.ReadClimberState(reader, out state)) OnClimberState(state, client);
+                if (Messages.ReadClimberState(reader, out state)) OnClimberState(state, client);
                 break;
             default:
                 Debug.Log("[SERVER] Unexpected " + msgType + " message, dropped");
@@ -239,29 +290,33 @@ public class SocketsUDPServer : MonoBehaviour
         }
     }
 
-    // The client repeats its Hello until it gets the answer, so it can be a copy
-    void OnHello(HelloDTO hello, EndPoint from, ClientProxy client)
+    void OnHello(HelloDTO hello, EndPoint from, Connection connection)
     {
-        if (client == null)
+        if (hello.version == Messages.GameVersion) hello.player.playerName = CleanName(hello.player.playerName);
+
+        string reason = RefuseReason(hello);
+        if (reason != null)
         {
-            if (hello.version == Messages.GameVersion) hello.player.playerName = CleanName(hello.player.playerName);
-
-            string reason = RefuseReason(hello);
-            if (reason != null)
-            {
-                Debug.Log("[SERVER] Refused " + from + ": " + reason);
-                SendPacket(Messages.Refuse(reason), from);
-                return;
-            }
-
-            hello.player.color = FreeColor(hello.player.color);
-            client = new ClientProxy { address = from, playerId = m_nextId++, data = hello.player, lastSeen = m_clock };
-            m_clients.Add(client);
-            Debug.Log("[SERVER] " + client.Name + " joined from " + from + " as player " + client.playerId);
-            if (OnPlayerJoined != null) OnPlayerJoined(client);
+            Debug.Log("[SERVER] Refused " + from + ": " + reason);
+            connection.Send(Messages.Refuse(reason));
+            SendPacket(connection.WritePacket(), from);
+            return;
         }
 
-        SendPacket(Messages.Welcome(new WelcomeDTO { playerId = client.playerId, name = client.Name }), from);
+        hello.player.color = FreeColor(hello.player.color);
+        ClientProxy client = new ClientProxy
+        {
+            address = from, connection = connection, playerId = m_nextId++, data = hello.player, lastSeen = m_clock,
+        };
+        m_clients.Add(client);
+        Debug.Log("[SERVER] " + client.Name + " joined from " + from + " as player " + client.playerId);
+        if (OnPlayerJoined != null) OnPlayerJoined(client);
+        Welcome(client);
+    }
+
+    void Welcome(ClientProxy client)
+    {
+        client.connection.Send(Messages.Welcome(new WelcomeDTO { playerId = client.playerId, name = client.Name }));
         BroadcastPlayers();
     }
 
@@ -331,7 +386,7 @@ public class SocketsUDPServer : MonoBehaviour
         {
             if (c.readySeed == m_roundSeed) continue;
             game.yourId = c.objectId;
-            SendPacket(Messages.GameStart(game), c.address);
+            c.connection.Send(Messages.GameStart(game));
         }
     }
 
@@ -345,7 +400,7 @@ public class SocketsUDPServer : MonoBehaviour
 
     public void BroadcastGameOver(GameOverDTO results)
     {
-        BroadcastPacket(Messages.GameOver(results));
+        Broadcast(Messages.GameOver(results));
     }
 
     void RemoveClient(ClientProxy client, string reason)
@@ -360,6 +415,8 @@ public class SocketsUDPServer : MonoBehaviour
     // A closed window or a crash sends no LEAVE:
     void CheckTimeouts()
     {
+        foreach (ClientProxy c in m_clients) c.connection.delivery.ProcessTimedOutPackets();
+
         // backwards because we remove while looping
         for (int i = m_clients.Count - 1; i >= 0; i--)
             if (SilenceOf(m_clients[i]) > clientTimeout) RemoveClient(m_clients[i], "timed out");
@@ -388,12 +445,12 @@ public class SocketsUDPServer : MonoBehaviour
     // Everybody's data goes before the list, so the clients have it when the list arrives
     void BroadcastPlayers()
     {
-        foreach (ClientProxy c in m_clients) BroadcastPacket(Messages.Player(c.data));
-        BroadcastPacket(Messages.Text("PLAYERS:" + string.Join(",", GetPlayerNames())));
+        foreach (ClientProxy c in m_clients) Broadcast(Messages.Player(c.data));
+        Broadcast(Messages.Text("PLAYERS:" + string.Join(",", GetPlayerNames())));
     }
 
-    public void BroadcastPacket(byte[] packet)
+    public void Broadcast(byte[] message)
     {
-        foreach (ClientProxy c in m_clients) SendPacket(packet, c.address);
+        foreach (ClientProxy c in m_clients) c.connection.Send(message);
     }
 }

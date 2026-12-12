@@ -17,10 +17,10 @@ public enum MsgType : byte
     Ready = 12,
 }
 
-// Every packet: one MsgType byte, then the content
+// Every message: one MsgType byte, then the content
 public static class Messages
 {
-    public const int GameVersion = 9;   // one more every time the messages change
+    public const int GameVersion = 10;   // one more every time the messages change
 
     public static byte[] Text(string text)
     {
@@ -47,7 +47,7 @@ public static class Messages
         return Wrap(MsgType.Ping, Serializer.Serialize(dto));
     }
 
-    public static byte[] Pong(PingDTO dto)
+    public static byte[] Pong(PongDTO dto)
     {
         return Wrap(MsgType.Pong, Serializer.Serialize(dto));
     }
@@ -77,7 +77,7 @@ public static class Messages
         return Wrap(MsgType.GameStart, Serializer.Serialize(dto));
     }
 
-    // Leaves 'reader' after the type byte. False for an empty packet or an unknown type
+    // Leaves 'reader' after the type byte. False for an empty message or an unknown type
     public static bool Open(byte[] data, out MsgType type, out BinaryReader reader)
     {
         reader = new BinaryReader(new MemoryStream(data));
@@ -113,6 +113,11 @@ public static class Messages
     public static bool ReadPing(BinaryReader reader, out PingDTO dto)
     {
         return Read(reader, Serializer.DeserializePing, out dto);
+    }
+
+    public static bool ReadPong(BinaryReader reader, out PongDTO dto)
+    {
+        return Read(reader, Serializer.DeserializePong, out dto);
     }
 
     public static bool ReadPlayer(BinaryReader reader, out PlayerDTO dto)
@@ -153,13 +158,13 @@ public static class Messages
 
     static byte[] Wrap(MsgType type, byte[] content)
     {
-        byte[] packet = new byte[1 + content.Length];
-        packet[0] = (byte)type;
-        content.CopyTo(packet, 1);
-        return packet;
+        byte[] message = new byte[1 + content.Length];
+        message[0] = (byte)type;
+        content.CopyTo(message, 1);
+        return message;
     }
 
-    // False if the rest of the packet cannot be read by 'deserialize'
+    // False if the rest of the message cannot be read by 'deserialize'
     static bool Read<T>(BinaryReader reader, Func<byte[], T> deserialize, out T dto)
     {
         Stream stream = reader.BaseStream;

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using UnityEngine;
 
 // Every UDP send goes through here: it is counted for the debug overlay, and it goes through the
 // network simulator if any of the sliders is not at 0
@@ -38,11 +39,11 @@ public class UdpSender
         m_sim.Send(data, to);
     }
 
-    // For the last message before closing the socket, there is no later to send it
+    // For the last packet before closing the socket. It cannot be delayed, but it can be lost
     public void SendNow(byte[] data, EndPoint to)
     {
         NetDebugOverlay.CountSent(data.Length);
-        m_socket.SendTo(data, to);
+        if (Random.value >= dropChance) m_socket.SendTo(data, to);
     }
 
     // Every frame: the delayed packets whose time has come

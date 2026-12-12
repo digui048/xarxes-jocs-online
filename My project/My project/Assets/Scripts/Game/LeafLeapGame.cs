@@ -24,7 +24,6 @@ public class LeafLeapGame : MonoBehaviour
     const float SuperJumpTime = 0.45f;
     const float SuperJumpArc = 1.6f;
 
-    const float SendInterval = 0.05f;        // 20 states per second
     const float MaxResultsWait = 2f;         // seconds the host waits after the end for the last states
     const float MinTimeToPlay = 5f;          // who joins with less than this only watches until the next round
     const float ResultsRepeat = 1f;          // seconds between copies of the results
@@ -85,7 +84,6 @@ public class LeafLeapGame : MonoBehaviour
     float m_jumpStart;
     float m_jumpDuration;
     float m_busyUntil;
-    float m_nextSend;
     int m_sequence;
 
     public LinkingContext Linking { get { return m_server != null ? worldServer.Linking : worldClient.Linking; } }
@@ -104,6 +102,7 @@ public class LeafLeapGame : MonoBehaviour
         if (m_server != null) StartAsHost();
         else StartAsClient();
         m_client.OnGameOver += OnGameOver;
+        m_client.OnTick += SendState;
 
         gameCamera.transform.position = new Vector3(0f, CameraAbove, -CameraDistance);
         resultsPanel.SetActive(false);
@@ -115,6 +114,7 @@ public class LeafLeapGame : MonoBehaviour
         if (m_server != null) m_server.OnPlayerJoined -= OnPlayerJoined;
         if (m_client == null) return;
         m_client.OnGameOver -= OnGameOver;
+        m_client.OnTick -= SendState;
         m_client.OnGameStarted -= OnNewRound;
     }
 
@@ -191,11 +191,7 @@ public class LeafLeapGame : MonoBehaviour
         }
         if (m_server != null) DecideRound(timeLeft);
 
-        if (ready)
-        {
-            MoveMe();
-            SendState();
-        }
+        if (ready) MoveMe();
         FollowWithCamera();
         ShowCharge();
         ShowRanking();
@@ -399,10 +395,7 @@ public class LeafLeapGame : MonoBehaviour
     // The host's capsule is already in the server's world
     void SendState()
     {
-        if (m_server != null || Time.time < m_nextSend) return;
-
-        m_nextSend = Mathf.Max(m_nextSend + SendInterval, Time.time);
-        m_client.SendState(m_me.State(m_sequence++, m_phase != Phase.Playing));
+        if (m_server == null && m_me != null) m_client.SendState(m_me.State(m_sequence++, m_phase != Phase.Playing));
     }
 
     // -------------------------------------------------------------------------------------- view

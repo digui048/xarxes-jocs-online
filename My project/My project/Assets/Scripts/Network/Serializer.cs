@@ -207,4 +207,26 @@ public static class Serializer
 
         return dto;
     }
+
+    public static byte[] Serialize(PongDTO dto)
+    {
+        MemoryStream stream = new MemoryStream();
+        BinaryWriter writer = new BinaryWriter(stream);
+
+        writer.Write(dto.time);
+        writer.Write(dto.waited);
+
+        return stream.ToArray();
+    }
+
+    public static PongDTO DeserializePong(byte[] data)
+    {
+        BinaryReader reader = new BinaryReader(new MemoryStream(data));
+        PongDTO dto = new PongDTO();
+
+        dto.time = reader.ReadInt32();
+        dto.waited = reader.ReadInt32();
+
+        return dto;
+    }
 }

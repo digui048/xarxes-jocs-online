@@ -1,13 +1,11 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
 using UnityEngine;
-using Debug = UnityEngine.Debug;
 
 public class SocketsUDPClient : MonoBehaviour
 {
@@ -16,10 +14,12 @@ public class SocketsUDPClient : MonoBehaviour
     public string userName = "Player";
     public byte color;   // the one we ask for, the server can change it
 
-    const float PingInterval = 0.25f; // seconds. On a bad network many are lost, and silence means disconnected
+    const float TickInterval = 0.05f; // seconds, one packet per tick
+    const float PingInterval = 0.25f; // seconds
     const float HelloInterval = 1f;   // seconds
     const float ServerTimeout = 5f;   // seconds of silence before the server counts as gone
     const float MaxClockStep = 0.5f;  // seconds
+    const int LeaveCopies = 3;
 
     public List<string> CurrentPlayers { get; } = new List<string>();
     public Dictionary<string, PlayerDTO> PlayerData { get; } = new Dictionary<string, PlayerDTO>();
@@ -30,6 +30,7 @@ public class SocketsUDPClient : MonoBehaviour
     public int PingMs { get; private set; }
     public string RefuseReason { get; private set; }   // null if the server did not refuse us
 
+    public event Action OnTick;   // the last moment to add messages to the packet of this tick
     public event Action<WelcomeDTO> OnWelcome;
     public event Action<int> OnPingMeasured;
     public event Action<List<string>> OnPlayersUpdated;
@@ -42,8 +43,6 @@ public class SocketsUDPClient : MonoBehaviour
     // time: when it arrived, taken on the network thread
     struct Packet { public byte[] data; public int time; }
 
-    static readonly Stopwatch s_watch = Stopwatch.StartNew();
-
     Socket m_socket;
     UdpSender m_sender;
     EndPoint m_serverEndPoint;
@@ -55,9 +54,12 @@ public class SocketsUDPClient : MonoBehaviour
     bool m_hasPlayers;
     float m_clock;
     float m_lastHeard;
-    float m_pingTimer;
+    float m_nextTick;
+    float m_nextHello;
+    float m_nextPing;
 
     public bool IsRunning { get { return m_running; } }
+    public Connection Connection { get; private set; }
 
     void Start()
     {
@@ -76,7 +78,9 @@ public class SocketsUDPClient : MonoBehaviour
         m_welcomed = false;
         m_hasPlayers = false;
         m_serverEndPoint = null;
-        m_pingTimer = HelloInterval;   // the first Hello goes out at once
+        m_nextHello = 0f;
+        m_nextPing = 0f;
+        Connection = new Connection();
         PingMs = 0;
         RefuseReason = null;
 
@@ -131,31 +135,37 @@ public class SocketsUDPClient : MonoBehaviour
             m_sessionOver = false;
         }
 
-        if (m_running) Heartbeat();
+        if (m_running)
+        {
+            Connection.delivery.ProcessTimedOutPackets();
+            if (Time.unscaledTime >= m_nextTick && m_serverEndPoint != null)
+            {
+                m_nextTick = Mathf.Max(m_nextTick + TickInterval, Time.unscaledTime);
+                Tick();
+            }
+        }
         SendDelayed();
     }
 
-    void Heartbeat()
+    void Tick()
     {
-        if (m_serverEndPoint == null) return;
-
-        m_pingTimer += Time.unscaledDeltaTime;   // unscaled so timeScale 0 does not stop the pings
-        bool inRoom = m_welcomed && m_hasPlayers;
-        if (m_pingTimer < (inRoom ? PingInterval : HelloInterval)) return;
-        m_pingTimer = 0f;
-
         // Any of the answers can be lost, so the Hello is repeated until both have arrived
-        if (inRoom) SendPacket(Messages.Ping(new PingDTO { time = Now(), pingMs = PingMs }));
-        else
+        bool inRoom = m_welcomed && m_hasPlayers;
+        if (!inRoom && Time.unscaledTime >= m_nextHello)
         {
+            m_nextHello = Time.unscaledTime + HelloInterval;
             PlayerDTO me = new PlayerDTO { playerName = userName, color = color };
-            SendPacket(Messages.Hello(new HelloDTO { version = Messages.GameVersion, player = me }));
+            Connection.Send(Messages.Hello(new HelloDTO { version = Messages.GameVersion, player = me }));
         }
-    }
+        else if (!m_welcomed) return;   // the server does not know us yet
 
-    static int Now()
-    {
-        return (int)s_watch.ElapsedMilliseconds;
+        if (inRoom && Time.unscaledTime >= m_nextPing)
+        {
+            m_nextPing = Time.unscaledTime + PingInterval;
+            Connection.Send(Messages.Ping(new PingDTO { time = Connection.Now(), pingMs = PingMs }));
+        }
+        if (inRoom && OnTick != null) OnTick();
+        SendPacket(Connection.WritePacket());
     }
 
     void ClientThread()
@@ -180,11 +190,11 @@ public class SocketsUDPClient : MonoBehaviour
         if (m_running && socket == m_socket) m_sessionOver = true;
     }
 
-    public void SendPacket(byte[] payload)
+    void SendPacket(byte[] packet)
     {
-        if (m_sender == null || m_serverEndPoint == null || payload == null) return;
+        if (m_sender == null) return;
 
-        try { m_sender.Send(payload, m_serverEndPoint); }
+        try { m_sender.Send(packet, m_serverEndPoint); }
         catch (SocketException e) { Debug.Log("[CLIENT] Send failed: " + e.SocketErrorCode); }
         catch (ObjectDisposedException) { }
     }
@@ -202,14 +212,22 @@ public class SocketsUDPClient : MonoBehaviour
     {
         if (m_sender == null || m_serverEndPoint == null) return;
 
-        try { m_sender.SendNow(Messages.Text("LEAVE:"), m_serverEndPoint); }
+        // The socket closes now, so there is no time to know if it arrives
+        try
+        {
+            for (int i = 0; i < LeaveCopies; i++)
+            {
+                Connection.Send(Messages.Text("LEAVE:"));
+                m_sender.SendNow(Connection.WritePacket(), m_serverEndPoint);
+            }
+        }
         catch (SocketException e) { Debug.Log("[CLIENT] Send failed: " + e.SocketErrorCode); }
         catch (ObjectDisposedException) { }
     }
 
     public void SendState(ClimberStateDTO state)
     {
-        SendPacket(Messages.ClimberState(state));
+        Connection.Send(Messages.ClimberState(state));
     }
 
     void ReceiveLoop()
@@ -236,10 +254,10 @@ public class SocketsUDPClient : MonoBehaviour
             catch (ObjectDisposedException) { return; }
             if (received == 0 || !from.Equals(m_serverEndPoint)) continue;
 
-            byte[] payload = new byte[received];
-            Array.Copy(buffer, payload, received);
+            byte[] data = new byte[received];
+            Array.Copy(buffer, data, received);
 
-            m_inbox.Enqueue(new Packet { data = payload, time = Now() });
+            m_inbox.Enqueue(new Packet { data = data, time = Connection.Now() });
         }
     }
 
@@ -247,12 +265,16 @@ public class SocketsUDPClient : MonoBehaviour
     {
         m_lastHeard = m_clock;
         NetDebugOverlay.CountReceived(data.Length);
+        foreach (byte[] message in Connection.ReadPacket(data)) OnMessageReceived(message, time);
+    }
 
+    void OnMessageReceived(byte[] message, int time)
+    {
         MsgType msgType;
         BinaryReader reader;
-        if (!Messages.Open(data, out msgType, out reader))
+        if (!Messages.Open(message, out msgType, out reader))
         {
-            Debug.Log("[CLIENT] Dropped a packet of an unknown type (" + data.Length + " bytes)");
+            Debug.Log("[CLIENT] Dropped a message of an unknown type (" + message.Length + " bytes)");
             return;
         }
 
@@ -273,8 +295,8 @@ public class SocketsUDPClient : MonoBehaviour
                 if (reason != null && !m_welcomed) OnRefused(reason);
                 break;
             case MsgType.Pong:
-                PingDTO pong;
-                if (Messages.ReadPing(reader, out pong)) OnPong(time - pong.time);
+                PongDTO pong;
+                if (Messages.ReadPong(reader, out pong)) OnPong(time - pong.time - pong.waited);
                 else Debug.Log("[CLIENT] Dropped a broken Pong message");
                 break;
             case MsgType.Player:
@@ -329,7 +351,7 @@ public class SocketsUDPClient : MonoBehaviour
     {
         if (!m_welcomed) return;   // they can arrive in the other order, the server will repeat it
 
-        SendPacket(Messages.Ready(new ReadyDTO { seed = game.seed }));
+        Connection.Send(Messages.Ready(new ReadyDTO { seed = game.seed }));
         if (game.seed == CurrentGame.seed) return;
 
         CurrentGame = game;
