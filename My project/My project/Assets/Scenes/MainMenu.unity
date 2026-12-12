@@ -3606,8 +3606,6 @@ MonoBehaviour:
   serverIp: 127.0.0.1
   port: 9050
   userName: Player
-  autoStart: 0
-  showDebugView: 0
   level: 1
   pokemons:
   - name: Pikachu
@@ -8061,9 +8059,6 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::SocketsUDPServer
   port: 9050
-  serverName: MyServer
-  autoStart: 0
-  showDebugView: 0
   clientTimeout: 5
 --- !u!4 &1943826583
 Transform:
