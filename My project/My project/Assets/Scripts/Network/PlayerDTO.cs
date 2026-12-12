@@ -1,16 +1,9 @@
 using System;
-using System.Collections.Generic;
 
+// What the others know about a player
 [Serializable]
-public class Pokemon
-{
-    public string name;
-}
-
-[Serializable]
-public struct PlayerDTO2
+public struct PlayerDTO
 {
     public string playerName;
-    public int level;
-    public List<Pokemon> ownedPokemons;
+    public byte color;   // index in CapsuleColors. The server changes it if somebody else has it
 }

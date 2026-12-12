@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 
 public enum MsgType : byte
@@ -21,7 +20,7 @@ public enum MsgType : byte
 // Every packet: one MsgType byte, then the content
 public static class Messages
 {
-    public const int GameVersion = 8;   // one more every time the messages change
+    public const int GameVersion = 9;   // one more every time the messages change
 
     public static byte[] Text(string text)
     {
@@ -53,7 +52,7 @@ public static class Messages
         return Wrap(MsgType.Pong, Serializer.Serialize(dto));
     }
 
-    public static byte[] Player(PlayerDTO2 dto)
+    public static byte[] Player(PlayerDTO dto)
     {
         return Wrap(MsgType.Player, Serializer.Serialize(dto));
     }
@@ -116,9 +115,9 @@ public static class Messages
         return Read(reader, Serializer.DeserializePing, out dto);
     }
 
-    public static bool ReadPlayer(BinaryReader reader, out PlayerDTO2 dto)
+    public static bool ReadPlayer(BinaryReader reader, out PlayerDTO dto)
     {
-        return Read(reader, Serializer.DeserializePlayerDTO2, out dto);
+        return Read(reader, Serializer.DeserializePlayer, out dto);
     }
 
     public static bool ReadClimberState(BinaryReader reader, out ClimberStateDTO dto)
@@ -139,13 +138,6 @@ public static class Messages
     public static bool ReadGameStart(BinaryReader reader, out GameStartDTO dto)
     {
         return Read(reader, Serializer.DeserializeGameStart, out dto);
-    }
-
-    public static string PokemonNames(PlayerDTO2 dto)
-    {
-        List<string> names = new List<string>();
-        foreach (Pokemon p in dto.ownedPokemons) names.Add(p.name);
-        return string.Join(", ", names);
     }
 
     static byte[] WrapText(MsgType type, string text)

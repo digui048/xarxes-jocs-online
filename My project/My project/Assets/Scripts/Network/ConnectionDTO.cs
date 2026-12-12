@@ -4,7 +4,7 @@ using System;
 public struct HelloDTO
 {
     public int version;
-    public PlayerDTO2 player;   // not read if the version is another one
+    public PlayerDTO player;   // not read if the version is another one
 }
 
 [Serializable]

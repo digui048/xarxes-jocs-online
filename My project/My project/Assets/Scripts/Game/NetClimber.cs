@@ -11,13 +11,6 @@ public class NetClimber : NetObject
     const float SeedPulse = 0.5f;       // how much it grows when it takes a seed
     const float SeedPulseFade = 3f;     // per second
 
-    static readonly Color[] Colors =
-    {
-        new Color(0.9f, 0.25f, 0.25f), new Color(0.25f, 0.45f, 0.95f), new Color(0.95f, 0.8f, 0.2f),
-        new Color(0.65f, 0.3f, 0.85f), new Color(1f, 0.55f, 0.15f), new Color(0.2f, 0.8f, 0.8f),
-    };
-    static readonly string[] ColorNames = { "red", "blue", "yellow", "purple", "orange", "cyan" };
-
     // How the capsule is stretched during each action
     static readonly Vector3[] Shapes =
     {
@@ -30,7 +23,8 @@ public class NetClimber : NetObject
     public int seeds;                // taken in this round, only the server changes it
     public string playerName = "";
 
-    byte m_column;                   // its beanstalk, and its colour
+    byte m_column;                   // its beanstalk
+    byte m_color;
     Vector3 m_position;
     float m_rotY;
     bool m_placed;
@@ -38,17 +32,21 @@ public class NetClimber : NetObject
     float m_pulse;
 
     public int Column { get { return m_column; } }
+    public int PlayerColor { get { return m_color; } }
 
-    public static string ColorName(int column)
+    // Server: whose capsule it is, before it is sent for the first time
+    public void SetPlayer(PlayerDTO player, int column)
     {
-        return ColorNames[column % ColorNames.Length];
+        playerName = player.playerName;
+        m_column = (byte)column;
+        SetColor(player.color);
     }
 
-    public void SetColumn(int column)
+    void SetColor(byte color)
     {
-        m_column = (byte)column;
-        name = "Climber " + ColorName(column);
-        GetComponent<Renderer>().material.color = Colors[column % Colors.Length];
+        m_color = color;
+        name = "Climber " + CapsuleColors.Name(color);
+        GetComponent<Renderer>().material.color = CapsuleColors.Get(color);
     }
 
     // The first time it appears there, after that it glides
@@ -87,6 +85,7 @@ public class NetClimber : NetObject
         w.Write(m_position.z);
         w.Write(m_rotY);
         w.Write(m_column);
+        w.Write(m_color);
         w.Write(level);
         w.Write((byte)action);
         w.Write((byte)seeds);
@@ -97,13 +96,14 @@ public class NetClimber : NetObject
     {
         Vector3 position = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
         float rotY = r.ReadSingle();
-        byte column = r.ReadByte();
+        m_column = r.ReadByte();
+        byte color = r.ReadByte();
         int newLevel = r.ReadInt32();
         ClimberAction newAction = (ClimberAction)r.ReadByte();
         seeds = r.ReadByte();
         playerName = r.ReadString();
 
-        if (!m_placed || column != m_column) SetColumn(column);
+        if (!m_placed || color != m_color) SetColor(color);
         if (isMine) return;
 
         SetPose(position, rotY);

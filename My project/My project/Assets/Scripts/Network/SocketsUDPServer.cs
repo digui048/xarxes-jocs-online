@@ -254,6 +254,7 @@ public class SocketsUDPServer : MonoBehaviour
                 return;
             }
 
+            hello.player.color = FreeColor(hello.player.color);
             client = new ClientProxy { address = from, playerId = m_nextId++, data = hello.player, lastSeen = m_clock };
             m_clients.Add(client);
             Debug.Log("[SERVER] " + client.Name + " joined from " + from + " as player " + client.playerId);
@@ -285,13 +286,23 @@ public class SocketsUDPServer : MonoBehaviour
 
     string CleanName(string name)
     {
-        name = name.Replace(",", "").Trim();   // a comma would break the PLAYERS list
+        // A comma would break the PLAYERS list, and < > are the tags of the texts
+        name = name.Replace(",", "").Replace("<", "").Replace(">", "").Trim();
         if (name.Length > MaxNameLength) name = name.Substring(0, MaxNameLength).Trim();
         if (name.Length > 0) return name;
 
         int number = 1;
         while (FindClient("Player " + number) != null) number++;
         return "Player " + number;
+    }
+
+    // The one it asked for, or the next one that nobody has
+    byte FreeColor(int wanted)
+    {
+        int color = wanted % CapsuleColors.Count;
+        for (int i = 0; i < CapsuleColors.Count && m_clients.Exists(c => c.data.color == color); i++)
+            color = (color + 1) % CapsuleColors.Count;
+        return (byte)color;
     }
 
     // Nobody has a capsule yet, the game creates them

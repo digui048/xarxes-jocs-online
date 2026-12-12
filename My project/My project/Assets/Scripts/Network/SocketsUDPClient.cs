@@ -14,8 +14,7 @@ public class SocketsUDPClient : MonoBehaviour
     public string serverIp = "127.0.0.1";
     public int port = 9050;
     public string userName = "Player";
-    public int level = 1;
-    public List<Pokemon> pokemons = new List<Pokemon> { new Pokemon { name = "Pikachu" }, new Pokemon { name = "Charmander" } };
+    public byte color;   // the one we ask for, the server can change it
 
     const float PingInterval = 0.25f; // seconds. On a bad network many are lost, and silence means disconnected
     const float HelloInterval = 1f;   // seconds
@@ -23,7 +22,7 @@ public class SocketsUDPClient : MonoBehaviour
     const float MaxClockStep = 0.5f;  // seconds
 
     public List<string> CurrentPlayers { get; } = new List<string>();
-    public Dictionary<string, PlayerDTO2> PlayerData { get; } = new Dictionary<string, PlayerDTO2>();
+    public Dictionary<string, PlayerDTO> PlayerData { get; } = new Dictionary<string, PlayerDTO>();
     public GameStartDTO CurrentGame { get; private set; }
     public float RoundEnd { get; private set; }     // on Time.time
     public string PlayerName { get; private set; }  // the server can change the one we asked for
@@ -147,7 +146,11 @@ public class SocketsUDPClient : MonoBehaviour
 
         // Any of the answers can be lost, so the Hello is repeated until both have arrived
         if (inRoom) SendPacket(Messages.Ping(new PingDTO { time = Now(), pingMs = PingMs }));
-        else SendPacket(Messages.Hello(new HelloDTO { version = Messages.GameVersion, player = MyData() }));
+        else
+        {
+            PlayerDTO me = new PlayerDTO { playerName = userName, color = color };
+            SendPacket(Messages.Hello(new HelloDTO { version = Messages.GameVersion, player = me }));
+        }
     }
 
     static int Now()
@@ -275,7 +278,7 @@ public class SocketsUDPClient : MonoBehaviour
                 else Debug.Log("[CLIENT] Dropped a broken Pong message");
                 break;
             case MsgType.Player:
-                PlayerDTO2 dto;
+                PlayerDTO dto;
                 if (Messages.ReadPlayer(reader, out dto)) PlayerData[dto.playerName] = dto;
                 else Debug.Log("[CLIENT] Dropped a broken Player message");
                 break;
@@ -379,17 +382,6 @@ public class SocketsUDPClient : MonoBehaviour
     EndPoint ServerEndPoint()
     {
         return new IPEndPoint(IPAddress.Parse(serverIp), port);
-    }
-
-    PlayerDTO2 MyData()
-    {
-        PlayerDTO2 dto = new PlayerDTO2();
-        dto.playerName = userName;
-        dto.level = level;
-        dto.ownedPokemons = new List<Pokemon>();
-        foreach (Pokemon p in pokemons)
-            if (p != null && !string.IsNullOrEmpty(p.name)) dto.ownedPokemons.Add(p);
-        return dto;
     }
 
     int ReceiveRaw(Socket socket, byte[] buffer, ref EndPoint from)

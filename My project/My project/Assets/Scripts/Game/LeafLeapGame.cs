@@ -154,8 +154,7 @@ public class LeafLeapGame : MonoBehaviour
         while (climbers.Exists(c => c.Column == column)) column++;
 
         NetClimber climber = (NetClimber)worldServer.Spawn(ClimberType);
-        climber.playerName = player.Name;
-        climber.SetColumn(column);
+        climber.SetPlayer(player.data, column);
         climber.SetPose(m_stalks.Stand(column, 0), FacingCamera);
         seedSpawner.AddClimber(climber);
 
@@ -430,7 +429,7 @@ public class LeafLeapGame : MonoBehaviour
     void ShowInfo()
     {
         string text = "Leaf Leap";
-        if (m_me != null) text += "   -   you are the " + NetClimber.ColorName(m_me.Column) + " capsule   -   " + m_level * MetresPerLeaf + " m";
+        if (m_me != null) text += "   -   you are the " + CapsuleColors.Name(m_me.PlayerColor) + " capsule   -   " + m_level * MetresPerLeaf + " m";
         else if (m_game.yourId == 0) text += "   -   you are watching, you play the next round";
         if (m_phase == Phase.TimeUp) text += "   -   time is up!";
         infoText.text = text;
@@ -478,6 +477,6 @@ public class LeafLeapGame : MonoBehaviour
     string RankingLine(NetClimber c)
     {
         string seeds = c.seeds == 0 ? "" : "   " + c.seeds + (c.seeds == 1 ? " seed" : " seeds");
-        return c.playerName + "   " + c.level * MetresPerLeaf + " m" + seeds;
+        return CapsuleColors.Paint(c.playerName, c.PlayerColor) + "   " + c.level * MetresPerLeaf + " m" + seeds;
     }
 }

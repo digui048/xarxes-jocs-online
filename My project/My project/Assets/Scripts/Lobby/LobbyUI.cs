@@ -11,7 +11,6 @@ public class LobbyUI : MonoBehaviour
     const int DefaultPort = 9050;
     const float ServerStartTimeout = 2f;   // seconds
     const float ConnectTimeout = 5f;       // seconds
-    const int MaxPokemons = 6;
 
     // Shown on the menu when the game scene sends us back, for example when the server is gone
     public static string PendingStatus = "";
@@ -29,8 +28,7 @@ public class LobbyUI : MonoBehaviour
     public GameObject waitingRoomPanel;
 
     [Header("Menu")]
-    public TMP_InputField levelInput;
-    public TMP_InputField pokemonInput;
+    public ColorPicker colorPicker;
     public TMP_InputField hostNameInput;
     public TMP_InputField hostPortInput;
     public TMP_Text localIpText;
@@ -79,8 +77,7 @@ public class LobbyUI : MonoBehaviour
 
         chatInput.onSubmit.AddListener(OnChatSubmitted);
 
-        // Other players write these texts, so TMP tags must not be interpreted
-        playerListText.richText = false;
+        // Other players write this text, so TMP tags must not be interpreted
         chatHistoryText.richText = false;
     }
 
@@ -135,10 +132,6 @@ public class LobbyUI : MonoBehaviour
         int port;
         if (!ReadPort(hostPortInput, out port)) return;
 
-        int level;
-        List<Pokemon> team;
-        if (!ReadTeam(out level, out team)) return;
-
         // TCP and UDP ports are independent, both servers use the same number
         m_hosting = true;
         udpServer.port = port;
@@ -149,7 +142,7 @@ public class LobbyUI : MonoBehaviour
         m_state = State.StartingServer;
         SetStatus("Starting the server on port " + port + "...");
         string playerName = hostNameInput.text.Trim();
-        StartCoroutine(JoinOwnServer(playerName.Length > 0 ? playerName : "Host", port, level, team));
+        StartCoroutine(JoinOwnServer(playerName.Length > 0 ? playerName : "Host", port));
     }
 
     public void JoinGame()
@@ -158,10 +151,6 @@ public class LobbyUI : MonoBehaviour
 
         int port;
         if (!ReadPort(serverPortInput, out port)) return;
-
-        int level;
-        List<Pokemon> team;
-        if (!ReadTeam(out level, out team)) return;
 
         string ip = serverIpInput.text.Trim();
         if (ip.Length == 0 || ip == "localhost") ip = "127.0.0.1";
@@ -174,7 +163,7 @@ public class LobbyUI : MonoBehaviour
         }
 
         m_hosting = false;
-        StartClient(ip, port, playerNameInput.text.Trim(), level, team);
+        StartClient(ip, port, playerNameInput.text.Trim());
     }
 
     public void SendChat()
@@ -200,7 +189,7 @@ public class LobbyUI : MonoBehaviour
     }
 
     // The servers bind on their own threads, wait for them before joining
-    IEnumerator JoinOwnServer(string playerName, int port, int level, List<Pokemon> team)
+    IEnumerator JoinOwnServer(string playerName, int port)
     {
         float waited = 0f;
         while (ServersRunning && !ServersListening && waited < ServerStartTimeout)
@@ -215,16 +204,15 @@ public class LobbyUI : MonoBehaviour
             yield break;
         }
 
-        StartClient("127.0.0.1", port, playerName, level, team);
+        StartClient("127.0.0.1", port, playerName);
     }
 
-    void StartClient(string ip, int port, string playerName, int level, List<Pokemon> team)
+    void StartClient(string ip, int port, string playerName)
     {
         udpClient.serverIp = ip;
         udpClient.port = port;
         udpClient.userName = playerName;
-        udpClient.level = level;
-        udpClient.pokemons = team;
+        udpClient.color = colorPicker.Chosen;
         udpClient.StartNetwork();
 
         m_roomTitle = (m_hosting ? "Hosting on " + GetLocalIp() : "Connected to " + ip) + ":" + port;
@@ -272,19 +260,15 @@ public class LobbyUI : MonoBehaviour
             playerListText.text = FormatPlayers(players);
     }
 
-    // Name and level on one line, the team below
     string FormatPlayers(List<string> players)
     {
         List<string> entries = new List<string>();
         foreach (string name in players)
         {
-            PlayerDTO2 dto;
-            if (!udpClient.PlayerData.TryGetValue(name, out dto)) { entries.Add(name); continue; }
-
-            string pokemons = Messages.PokemonNames(dto);
-            entries.Add(name + " - level " + dto.level + "\n" + (pokemons.Length > 0 ? pokemons : "no Pokemon"));
+            PlayerDTO dto;
+            entries.Add(udpClient.PlayerData.TryGetValue(name, out dto) ? CapsuleColors.Paint(name, dto.color) : name);
         }
-        return "Players (" + players.Count + ")\n\n" + string.Join("\n\n", entries);
+        return "Players (" + players.Count + ")\n\n" + string.Join("\n", entries);
     }
 
     void OnChatMessageReceived(string line)
@@ -367,21 +351,6 @@ public class LobbyUI : MonoBehaviour
         if (int.TryParse(text, out port) && port > 0 && port <= 65535) return true;
 
         SetStatus("The port has to be a number between 1 and 65535");
-        return false;
-    }
-
-    bool ReadTeam(out int level, out List<Pokemon> team)
-    {
-        team = new List<Pokemon>();
-        foreach (string name in pokemonInput.text.Split(','))
-            if (name.Trim().Length > 0 && team.Count < MaxPokemons) team.Add(new Pokemon { name = name.Trim() });
-
-        string text = levelInput.text.Trim();
-        if (text.Length == 0) { level = 1; return true; }
-
-        if (int.TryParse(text, out level) && level >= 1 && level <= 100) return true;
-
-        SetStatus("The level has to be a number between 1 and 100");
         return false;
     }
 

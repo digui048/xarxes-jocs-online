@@ -118,37 +118,24 @@ public static class Serializer
         return dto;
     }
 
-    public static byte[] Serialize(PlayerDTO2 dto)
+    public static byte[] Serialize(PlayerDTO dto)
     {
         MemoryStream stream = new MemoryStream();
         BinaryWriter writer = new BinaryWriter(stream);
 
         writer.Write(dto.playerName);
-        writer.Write(dto.level);
-        writer.Write(dto.ownedPokemons.Count);
-        foreach (Pokemon pokemon in dto.ownedPokemons)
-        {
-            writer.Write(pokemon.name);
-        }
+        writer.Write(dto.color);
 
         return stream.ToArray();
     }
 
-    public static PlayerDTO2 DeserializePlayerDTO2(byte[] data)
+    public static PlayerDTO DeserializePlayer(byte[] data)
     {
         BinaryReader reader = new BinaryReader(new MemoryStream(data));
-        PlayerDTO2 dto = new PlayerDTO2();
-        dto.ownedPokemons = new List<Pokemon>();
+        PlayerDTO dto = new PlayerDTO();
 
         dto.playerName = reader.ReadString();
-        dto.level = reader.ReadInt32();
-        int count = reader.ReadInt32();
-        for (int i = 0; i < count; i++)
-        {
-            Pokemon pokemon = new Pokemon();
-            pokemon.name = reader.ReadString();
-            dto.ownedPokemons.Add(pokemon);
-        }
+        dto.color = reader.ReadByte();
 
         return dto;
     }
@@ -172,7 +159,7 @@ public static class Serializer
 
         dto.version = reader.ReadInt32();
         if (dto.version == Messages.GameVersion)
-            dto.player = DeserializePlayerDTO2(reader.ReadBytes(data.Length - sizeof(int)));
+            dto.player = DeserializePlayer(reader.ReadBytes(data.Length - sizeof(int)));
 
         return dto;
     }
