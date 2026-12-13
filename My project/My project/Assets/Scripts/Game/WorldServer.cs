@@ -2,8 +2,8 @@ using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
 
-// Host only: the real world. It creates, moves and destroys the objects, and every tick it sends all of
-// them to everybody
+// Host only: the real world. It creates, moves and destroys the objects, and tells it to the replication of
+// every client
 public class WorldServer : MonoBehaviour
 {
     SocketsUDPServer m_server;
@@ -16,17 +16,15 @@ public class WorldServer : MonoBehaviour
         m_server = server;
         m_prefabs = prefabs;
         m_server.OnTick += Tick;
-        m_server.OnPlayerJoined += OnPlayerJoined;
         m_server.OnPlayerGone += OnPlayerGone;
     }
 
-    // The next round starts without the objects of this one, also on the other screens
+    // The next round starts without the objects of this one
     void OnDestroy()
     {
         if (m_server == null) return;
 
         m_server.OnTick -= Tick;
-        m_server.OnPlayerJoined -= OnPlayerJoined;
         m_server.OnPlayerGone -= OnPlayerGone;
         foreach (int id in Linking.Ids.ToList()) Despawn(id);
     }
@@ -37,7 +35,7 @@ public class WorldServer : MonoBehaviour
         NetObject obj = go.GetComponent<NetObject>();
         obj.type = type;
         obj.id = Linking.Register(go);
-        m_server.Replication.MarkCreate(obj.id);
+        foreach (ClientProxy player in m_server.Clients) player.replication.MarkCreate(obj.id);
         return obj;
     }
 
@@ -47,14 +45,8 @@ public class WorldServer : MonoBehaviour
 
         GameObject go = Linking.Find(id);
         Linking.Unregister(id);
-        m_server.Replication.MarkDestroy(id);
+        foreach (ClientProxy player in m_server.Clients) player.replication.MarkDestroy(id);
         if (go != null) Destroy(go);   // already gone if the scene is closing
-    }
-
-    // The new one needs all that already exists. The others find it and just update it
-    void OnPlayerJoined(ClientProxy player)
-    {
-        foreach (int id in Linking.Ids) m_server.Replication.MarkCreate(id);
     }
 
     void OnPlayerGone(ClientProxy player)
@@ -73,8 +65,11 @@ public class WorldServer : MonoBehaviour
     void Tick()
     {
         ApplyStates();
-        foreach (int id in Linking.Ids) m_server.Replication.MarkUpdate(id);
-        foreach (byte[] message in m_server.Replication.WritePackets()) m_server.Broadcast(message);
+        foreach (int id in Linking.Ids)
+        {
+            if (!Linking.Find(id).GetComponent<NetObject>().Moves) continue;
+            foreach (ClientProxy player in m_server.Clients) player.replication.MarkUpdate(id);
+        }
     }
 
     public void ApplyStates()

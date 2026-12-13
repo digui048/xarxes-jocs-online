@@ -7,6 +7,9 @@ public class NetObject : MonoBehaviour
     public int id;      // network ID, from the linking context
     public byte type;   // which prefab, the same list on both sides
 
+    // True if it changes all the time, then the server sends it every tick
+    public virtual bool Moves { get { return false; } }
+
     public virtual void Write(BinaryWriter w)
     {
         w.Write(transform.position.x);

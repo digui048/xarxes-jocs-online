@@ -8,7 +8,6 @@ public class ReplicationManagerClient : MonoBehaviour
     [SerializeField] List<GameObject> m_prefabs = new List<GameObject>();   // index = type
 
     LinkingContext m_linking = new LinkingContext();
-    int m_lastSequence = -1;
 
     public void Init(LinkingContext linking, List<GameObject> prefabs = null)
     {
@@ -19,11 +18,7 @@ public class ReplicationManagerClient : MonoBehaviour
     // The type byte of the message is already read
     public void ReadPacket(BinaryReader reader)
     {
-        int sequence = reader.ReadInt32();
-        if (sequence <= m_lastSequence) return;   // it arrived after a newer one
-        m_lastSequence = sequence;
-
-        int count = reader.ReadInt32();
+        int count = reader.ReadByte();
         for (int i = 0; i < count; i++)
         {
             int id = reader.ReadInt32();
@@ -40,7 +35,7 @@ public class ReplicationManagerClient : MonoBehaviour
                 continue;
             }
 
-            // An Update carries the type too, so it creates the object if its Create was lost
+            // An Update has the type too, so it creates the object if its Create is late
             byte type = reader.ReadByte();
             if (go == null)
             {

@@ -167,7 +167,7 @@ public class SocketsUDPClient : MonoBehaviour
             }
             if (OnTick != null) OnTick();
         }
-        SendPacket(Connection.WritePacket());
+        SendPacket(Connection.WritePacket(out _));
     }
 
     void ClientThread()
@@ -220,7 +220,7 @@ public class SocketsUDPClient : MonoBehaviour
             for (int i = 0; i < LeaveCopies; i++)
             {
                 Connection.Send(Messages.Leave());
-                m_sender.SendNow(Connection.WritePacket(), m_serverEndPoint);
+                m_sender.SendNow(Connection.WritePacket(out _), m_serverEndPoint);
             }
         }
         catch (SocketException e) { Debug.Log("[CLIENT] Send failed: " + e.SocketErrorCode); }
@@ -231,6 +231,11 @@ public class SocketsUDPClient : MonoBehaviour
     public void SendChat(string text)
     {
         if (m_welcomed && !string.IsNullOrWhiteSpace(text)) Connection.SendReliable(Messages.Chat(text));
+    }
+
+    public void SendReady()
+    {
+        Connection.SendReliable(Messages.Ready(new ReadyDTO { seed = CurrentGame.seed }));
     }
 
     public void SendState(ClimberStateDTO state)

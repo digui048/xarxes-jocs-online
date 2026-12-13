@@ -63,6 +63,26 @@ public static class Serializer
         return dto;
     }
 
+    public static byte[] Serialize(ReadyDTO dto)
+    {
+        MemoryStream stream = new MemoryStream();
+        BinaryWriter writer = new BinaryWriter(stream);
+
+        writer.Write(dto.seed);
+
+        return stream.ToArray();
+    }
+
+    public static ReadyDTO DeserializeReady(byte[] data)
+    {
+        BinaryReader reader = new BinaryReader(new MemoryStream(data));
+        ReadyDTO dto = new ReadyDTO();
+
+        dto.seed = reader.ReadInt32();
+
+        return dto;
+    }
+
     public static byte[] Serialize(GameOverDTO dto)
     {
         MemoryStream stream = new MemoryStream();

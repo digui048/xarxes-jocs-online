@@ -5,6 +5,7 @@ public class ClientProxy
 {
     public EndPoint address;   // the one ReceiveFrom saw, never one written inside a message
     public Connection connection;
+    public ReplicationManagerServer replication;
     public int playerId;
     public int objectId;       // network ID of its capsule, 0 if it is not playing
     public PlayerDTO data;

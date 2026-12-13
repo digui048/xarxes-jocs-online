@@ -18,6 +18,7 @@ public class WorldClient : MonoBehaviour
         m_replication = GetComponent<ReplicationManagerClient>();
         m_replication.Init(m_linking, prefabs);
         m_client.OnReplication += OnReplication;
+        m_client.SendReady();
     }
 
     void OnDestroy()

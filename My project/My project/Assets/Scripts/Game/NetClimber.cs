@@ -31,6 +31,7 @@ public class NetClimber : NetObject
     int m_seedsShown;
     float m_pulse;
 
+    public override bool Moves { get { return true; } }
     public int Column { get { return m_column; } }
     public int PlayerColor { get { return m_color; } }
 

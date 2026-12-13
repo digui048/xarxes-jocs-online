@@ -40,12 +40,12 @@ public class Connection
     }
 
     // Every tick, also without messages: the other side needs the acks
-    public byte[] WritePacket()
+    public byte[] WritePacket(out int packet)
     {
         MemoryStream stream = new MemoryStream();
         BinaryWriter writer = new BinaryWriter(stream);
 
-        int packet = delivery.WriteSequenceNumber(writer);
+        packet = delivery.WriteSequenceNumber(writer);
         delivery.WritePendingAcks(writer);
 
         // First, because the rest can depend on them

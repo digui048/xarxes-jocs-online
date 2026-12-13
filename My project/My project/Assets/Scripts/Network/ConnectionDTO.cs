@@ -28,3 +28,10 @@ public struct PongDTO
     public int time;     // the one of the Ping
     public int waited;   // ms that the server had it until its next packet, they are not network
 }
+
+// The client has the scene of this round open, so it can get the world
+[Serializable]
+public struct ReadyDTO
+{
+    public int seed;
+}

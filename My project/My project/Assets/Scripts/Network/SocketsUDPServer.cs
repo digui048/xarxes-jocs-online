@@ -46,9 +46,8 @@ public class SocketsUDPServer : MonoBehaviour
     public float RoundEnd { get; private set; }   // on Time.time
     public IReadOnlyList<ClientProxy> Clients { get { return m_clients; } }
 
-    // They last as long as the server, so a new round does not reuse the IDs or the sequence numbers
+    // It lasts as long as the server, so a new round does not reuse the IDs
     public LinkingContext Linking { get; private set; }
-    public ReplicationManagerServer Replication { get; private set; }
 
     void Start()
     {
@@ -66,7 +65,6 @@ public class SocketsUDPServer : MonoBehaviour
         m_nextId = 1;
         m_roundSeed = 0;
         Linking = new LinkingContext();
-        Replication = new ReplicationManagerServer(Linking);
         StartThread(ServerThread);
     }
 
@@ -138,7 +136,13 @@ public class SocketsUDPServer : MonoBehaviour
         foreach (ClientProxy c in m_clients)
         {
             AnswerPing(c);
-            SendPacket(c.connection.WritePacket(), c.address);
+            byte[] world = c.replication.WritePacket();
+            if (world != null) c.connection.Send(world);
+
+            int packet;
+            byte[] data = c.connection.WritePacket(out packet);
+            if (world != null) c.replication.OnSent(packet);
+            SendPacket(data, c.address);
         }
     }
 
@@ -167,7 +171,7 @@ public class SocketsUDPServer : MonoBehaviour
         foreach (ClientProxy c in m_clients)
         {
             c.connection.Send(Messages.Leave());
-            try { m_sender.SendNow(c.connection.WritePacket(), c.address); }
+            try { m_sender.SendNow(c.connection.WritePacket(out _), c.address); }
             catch (SocketException e) { Debug.Log("[SERVER] Send failed: " + e.SocketErrorCode); }
             catch (ObjectDisposedException) { }
         }
@@ -288,6 +292,10 @@ public class SocketsUDPServer : MonoBehaviour
                 string text = Messages.ReadText(reader);
                 if (!string.IsNullOrWhiteSpace(text)) OnChat(text.Trim(), client);
                 break;
+            case MsgType.Ready:
+                ReadyDTO ready;
+                if (Messages.ReadReady(reader, out ready) && ready.seed == m_roundSeed) client.replication.Begin();
+                break;
             case MsgType.Leave:
                 RemoveClient(client, "left");
                 break;
@@ -310,15 +318,18 @@ public class SocketsUDPServer : MonoBehaviour
         {
             Debug.Log("[SERVER] Refused " + from + ": " + reason);
             connection.Send(Messages.Refuse(reason));
-            SendPacket(connection.WritePacket(), from);
+            SendPacket(connection.WritePacket(out _), from);
             return;
         }
 
         hello.player.color = FreeColor(hello.player.color);
         ClientProxy client = new ClientProxy
         {
-            address = from, connection = connection, playerId = m_nextId++, data = hello.player, lastSeen = m_clock,
+            address = from, connection = connection, replication = new ReplicationManagerServer(Linking),
+            playerId = m_nextId++, data = hello.player, lastSeen = m_clock,
         };
+        connection.delivery.onDeliverySuccess += client.replication.HandleDeliverySuccess;
+        connection.delivery.onDeliveryFailure += client.replication.HandleDeliveryFailure;
         m_clients.Add(client);
         Debug.Log("[SERVER] " + client.Name + " joined from " + from + " as player " + client.playerId);
 
@@ -391,6 +402,7 @@ public class SocketsUDPServer : MonoBehaviour
         {
             c.objectId = 0;
             c.hasState = false;
+            c.replication.Stop();   // until its scene is open again
         }
         Debug.Log("[SERVER] Round started with " + m_clients.Count + " players");
         return new GameStartDTO { seed = m_roundSeed, timeLeft = duration };
@@ -453,11 +465,6 @@ public class SocketsUDPServer : MonoBehaviour
     void BroadcastPlayers()
     {
         BroadcastReliable(Messages.PlayerList(m_clients.ConvertAll(c => c.data)));
-    }
-
-    public void Broadcast(byte[] message)
-    {
-        foreach (ClientProxy c in m_clients) c.connection.Send(message);
     }
 
     void BroadcastReliable(byte[] message)
