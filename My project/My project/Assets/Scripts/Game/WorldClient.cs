@@ -11,6 +11,7 @@ public class WorldClient : MonoBehaviour
     readonly LinkingContext m_linking = new LinkingContext();
 
     public LinkingContext Linking { get { return m_linking; } }
+    public int NewestTick { get { return m_replication.NewestTick; } }
 
     public void Begin(SocketsUDPClient client, List<GameObject> prefabs)
     {

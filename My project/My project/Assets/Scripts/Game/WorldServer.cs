@@ -7,6 +7,8 @@ using UnityEngine;
 // every client
 public class WorldServer : MonoBehaviour
 {
+    const int MaxWaiting = 2;   // inputs of each player that can stay for the next ticks
+
     SocketsUDPServer m_server;
     List<GameObject> m_prefabs;   // index = type
     Beanstalks m_stalks;
@@ -70,7 +72,7 @@ public class WorldServer : MonoBehaviour
 
     void Tick()
     {
-        foreach (ClientProxy player in m_server.Clients) ApplyInputs(player);
+        foreach (ClientProxy player in m_server.Clients) PlayTick(player);
         foreach (int id in Linking.Ids)
         {
             if (!Linking.Find(id).GetComponent<NetObject>().Moves) continue;
@@ -78,22 +80,30 @@ public class WorldServer : MonoBehaviour
         }
     }
 
-    // After a loss several come together, and all of them count. But nobody can have played more ticks than
-    // the ones that have passed, those wait
-    void ApplyInputs(ClientProxy player)
+    // One input per tick, so the others see the capsule move at the right speed. After a late packet several come
+    // together, and the ones that wait are there for the next late packet. If too many wait, they are applied now.
+    // And nobody can have played more ticks than the ones that have passed
+    void PlayTick(ClientProxy player)
     {
         GameObject go = Linking.Find(player.objectId);
         if (go == null) return;
 
         NetClimber climber = go.GetComponent<NetClimber>();
         int ticks = (int)((Time.unscaledTime - m_start) / Connection.TickInterval);
-        while (player.inputs.Count > 0 && player.inputs.Peek().number <= ticks)
+        bool first = true;
+        while (player.inputs.Count > 0 && player.inputs.Peek().number <= ticks && (first || player.inputs.Count > MaxWaiting))
         {
-            InputDTO input = player.inputs.Dequeue();
-            if (m_server.HasResults) input.key = ClimberKey.None;
-            climber.Move(input, m_stalks);
-            if (input.finished) player.finished = true;
-            if (OnClimberMoved != null) OnClimberMoved(climber);
+            first = false;
+            ApplyInput(player, climber, player.inputs.Dequeue());
         }
+        climber.Remember(m_server.CurrentTick, m_stalks);
+    }
+
+    void ApplyInput(ClientProxy player, NetClimber climber, InputDTO input)
+    {
+        if (m_server.HasResults) input.key = ClimberKey.None;
+        climber.Move(input, m_stalks);
+        if (input.finished) player.finished = true;
+        if (OnClimberMoved != null) OnClimberMoved(climber);
     }
 }

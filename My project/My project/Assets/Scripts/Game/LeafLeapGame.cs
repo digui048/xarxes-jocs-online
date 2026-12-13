@@ -60,6 +60,7 @@ public class LeafLeapGame : MonoBehaviour
     ClientProxy m_host;          // host only, me in the server
     ClimberKey m_key;            // pressed since the last tick
     int m_nextInput;
+    readonly RenderClock m_clock = new RenderClock();   // for the other capsules
 
     public LinkingContext Linking { get { return m_server != null ? worldServer.Linking : worldClient.Linking; } }
     public int MyId { get { return m_game.yourId; } }
@@ -136,7 +137,8 @@ public class LeafLeapGame : MonoBehaviour
         while (climbers.Exists(c => c.Column == column)) column++;
 
         NetClimber climber = (NetClimber)worldServer.Spawn(ClimberType);
-        climber.SetPlayer(player.data, column, m_stalks);
+        climber.SetPlayer(player.data, column);
+        climber.Remember(m_server.CurrentTick, m_stalks);
         seedSpawner.AddClimber(climber);
 
         player.objectId = climber.id;
@@ -179,7 +181,12 @@ public class LeafLeapGame : MonoBehaviour
     {
         if (m_leaving) return;
 
-        if (m_me != null) m_me.DrawMine(m_server != null ? m_server.TickPart : m_client.TickPart, m_stalks);
+        m_clock.Update(m_server != null ? m_server.CurrentTick : worldClient.NewestTick, Time.deltaTime);
+        foreach (NetClimber climber in Climbers())
+        {
+            if (climber == m_me) climber.DrawMine(m_server != null ? m_server.TickPart : m_client.TickPart, m_stalks);
+            else climber.DrawAt(m_clock.ShownTick);
+        }
         FollowWithCamera();
     }
 
@@ -192,7 +199,7 @@ public class LeafLeapGame : MonoBehaviour
         if (go == null) return;
 
         m_me = go.GetComponent<NetClimber>();
-        m_me.SetMine(m_server == null, m_stalks);
+        if (m_server == null) m_me.StartPrediction(m_stalks);   // the host has no delay to hide
     }
 
     // The last one pressed, until the next tick

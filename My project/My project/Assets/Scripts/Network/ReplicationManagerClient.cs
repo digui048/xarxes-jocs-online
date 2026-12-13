@@ -9,6 +9,8 @@ public class ReplicationManagerClient : MonoBehaviour
 
     LinkingContext m_linking = new LinkingContext();
 
+    public int NewestTick { get; private set; }   // of the server
+
     public void Init(LinkingContext linking, List<GameObject> prefabs = null)
     {
         m_linking = linking;
@@ -18,6 +20,7 @@ public class ReplicationManagerClient : MonoBehaviour
     // The type byte of the message is already read
     public void ReadPacket(BinaryReader reader)
     {
+        NewestTick = reader.ReadInt32();
         int count = reader.ReadByte();
         for (int i = 0; i < count; i++)
         {
@@ -44,7 +47,7 @@ public class ReplicationManagerClient : MonoBehaviour
                 go.GetComponent<NetObject>().id = id;
                 m_linking.Register(go, id);
             }
-            go.GetComponent<NetObject>().Read(reader);
+            go.GetComponent<NetObject>().Read(reader, NewestTick);
         }
     }
 }

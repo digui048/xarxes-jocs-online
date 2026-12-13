@@ -6,7 +6,7 @@ using UnityEngine;
 public enum ReplicationAction : byte { Create = 1, Update = 2, Destroy = 3 }
 
 // What one client has to know about the world. The game marks what happens to each object, and once per tick
-// it goes out: [Replication][count], and for each object [id][action][type][fields], a Destroy only [id][action].
+// it goes out: [Replication][tick][count], and for each object [id][action][type][fields], a Destroy only [id][action].
 // What was in a lost packet is marked again, until it arrives
 public class ReplicationManagerServer
 {
@@ -52,8 +52,8 @@ public class ReplicationManagerServer
         if (m_active && !m_pending.ContainsKey(id)) m_pending[id] = ReplicationAction.Update;
     }
 
-    // null if there is nothing to send
-    public byte[] WritePacket()
+    // tick: the moment of the server these states belong to. null if there is nothing to send
+    public byte[] WritePacket(int tick)
     {
         MemoryStream entries = new MemoryStream();
         m_written = new List<(int, ReplicationAction)>();
@@ -73,6 +73,7 @@ public class ReplicationManagerServer
         BinaryWriter writer = new BinaryWriter(stream);
 
         writer.Write((byte)MsgType.Replication);
+        writer.Write(tick);
         writer.Write((byte)m_written.Count);
         writer.Write(entries.ToArray());
 

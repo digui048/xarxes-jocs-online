@@ -18,7 +18,8 @@ public class NetObject : MonoBehaviour
         w.Write(transform.eulerAngles.y);
     }
 
-    public virtual void Read(BinaryReader r)
+    // tick: when the server wrote it
+    public virtual void Read(BinaryReader r, int tick)
     {
         transform.position = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
         transform.rotation = Quaternion.Euler(0f, r.ReadSingle(), 0f);

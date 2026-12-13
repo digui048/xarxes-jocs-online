@@ -46,6 +46,7 @@ public class SocketsUDPServer : MonoBehaviour
     public event Action<ClientProxy> OnPlayerGone;
 
     public float RoundEnd { get; private set; }   // on Time.time
+    public int CurrentTick { get; private set; }
     public bool HasResults { get { return m_results.results != null; } }
     public IReadOnlyList<ClientProxy> Clients { get { return m_clients; } }
 
@@ -135,11 +136,12 @@ public class SocketsUDPServer : MonoBehaviour
 
     void Tick()
     {
+        CurrentTick++;
         if (OnTick != null) OnTick();
         foreach (ClientProxy c in m_clients)
         {
             AnswerPing(c);
-            byte[] world = c.replication.WritePacket();
+            byte[] world = c.replication.WritePacket(CurrentTick);
             if (world != null) c.connection.Send(world);
 
             int packet;
