@@ -90,7 +90,8 @@ public class WorldServer : MonoBehaviour
         while (player.inputs.Count > 0 && player.inputs.Peek().number <= ticks)
         {
             InputDTO input = player.inputs.Dequeue();
-            climber.Move(m_server.HasResults ? ClimberKey.None : input.key, m_stalks);
+            if (m_server.HasResults) input.key = ClimberKey.None;
+            climber.Move(input, m_stalks);
             if (input.finished) player.finished = true;
             if (OnClimberMoved != null) OnClimberMoved(climber);
         }

@@ -38,6 +38,9 @@ public class SocketsUDPServer : MonoBehaviour
     public bool IsRunning { get { return m_running; } }
     public bool IsListening { get { return m_running && m_listening; } }
 
+    // How much of the time until the next tick has passed, from 0 to 1
+    public float TickPart { get { return Mathf.Clamp01(1f - (m_nextTick - Time.unscaledTime) / Connection.TickInterval); } }
+
     public event Action OnTick;   // the last moment to add messages to the packets of this tick
     public event Action<ClientProxy> OnPlayerJoined;
     public event Action<ClientProxy> OnPlayerGone;

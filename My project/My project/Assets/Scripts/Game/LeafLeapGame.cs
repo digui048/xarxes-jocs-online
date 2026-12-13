@@ -63,6 +63,7 @@ public class LeafLeapGame : MonoBehaviour
 
     public LinkingContext Linking { get { return m_server != null ? worldServer.Linking : worldClient.Linking; } }
     public int MyId { get { return m_game.yourId; } }
+    public PredictedClimber Prediction { get { return m_me != null ? m_me.Prediction : null; } }
 
     void Start()
     {
@@ -168,10 +169,18 @@ public class LeafLeapGame : MonoBehaviour
         }
         if (m_server != null) DecideRound(timeLeft);
 
-        FollowWithCamera();
         ShowCharge();
         ShowTexts();
         timerText.text = m_phase == Phase.Playing ? "0:" + Mathf.CeilToInt(timeLeft).ToString("00") : "";
+    }
+
+    // After the Update of the client and the server, so the tick of this frame already counts
+    void LateUpdate()
+    {
+        if (m_leaving) return;
+
+        if (m_me != null) m_me.DrawMine(m_server != null ? m_server.TickPart : m_client.TickPart, m_stalks);
+        FollowWithCamera();
     }
 
     // On the clients the capsule arrives with the first packet of the server
@@ -180,7 +189,10 @@ public class LeafLeapGame : MonoBehaviour
         if (m_me != null) return;
 
         GameObject go = Linking.Find(m_game.yourId);
-        if (go != null) m_me = go.GetComponent<NetClimber>();
+        if (go == null) return;
+
+        m_me = go.GetComponent<NetClimber>();
+        m_me.SetMine(m_server == null, m_stalks);
     }
 
     // The last one pressed, until the next tick
@@ -203,7 +215,11 @@ public class LeafLeapGame : MonoBehaviour
         InputDTO input = new InputDTO { number = m_nextInput++, key = m_key, finished = m_phase != Phase.Playing };
         m_key = ClimberKey.None;
         if (m_server != null) m_host.inputs.Enqueue(input);
-        else m_client.SendInput(input);
+        else
+        {
+            m_me.Prediction.Predict(input);
+            m_client.SendInput(input);
+        }
     }
 
     public void Leave()

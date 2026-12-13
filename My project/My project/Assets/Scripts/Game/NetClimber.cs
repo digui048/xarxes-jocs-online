@@ -1,8 +1,8 @@
 using System.IO;
 using UnityEngine;
 
-// The capsule of a player. Only the server moves it, with the keys of that player, and what is on screen
-// glides towards the last known position
+// The capsule of a player. The server moves it with the keys of that player, and on the other screens it
+// glides towards the last known position. Its player predicts it instead
 public class NetClimber : NetObject
 {
     const float Smoothing = 20f;
@@ -20,17 +20,21 @@ public class NetClimber : NetObject
     public string playerName = "";
     public int seeds;                // taken in this round
 
-    ClimberState m_state;
+    ClimberState m_state;            // in the server, or the last one that came from there
+    int m_lastInput = -1;            // already counted in m_state
     byte m_column;                   // its beanstalk
     byte m_color;
     Vector3 m_position;
     bool m_placed;
+    bool m_mine;
+    PredictedClimber m_prediction;   // only if it is mine, and the host does not need it
     int m_seedsShown;
     float m_pulse;
 
     public override bool Moves { get { return true; } }
-    public ClimberState State { get { return m_state; } }
-    public int Level { get { return m_state.level; } }
+    public ClimberState State { get { return m_prediction != null ? m_prediction.State : m_state; } }
+    public int Level { get { return State.level; } }
+    public PredictedClimber Prediction { get { return m_prediction; } }
     public int Column { get { return m_column; } }
     public int PlayerColor { get { return m_color; } }
 
@@ -43,10 +47,23 @@ public class NetClimber : NetObject
         SetPosition(Climbing.Position(m_state, 0f, stalks, m_column));
     }
 
-    // Server: one tick of its player
-    public void Move(ClimberKey key, Beanstalks stalks)
+    public void SetMine(bool predict, Beanstalks stalks)
     {
-        m_state = Climbing.Move(m_state, key, stalks, m_column);
+        m_mine = true;
+        if (predict) m_prediction = new PredictedClimber(m_state, stalks, m_column);
+    }
+
+    // Mine is drawn where it is right now, also between two ticks
+    public void DrawMine(float part, Beanstalks stalks)
+    {
+        transform.position = m_prediction != null ? m_prediction.Draw(part) : Climbing.Position(m_state, part, stalks, m_column);
+    }
+
+    // Server: one tick of its player
+    public void Move(InputDTO input, Beanstalks stalks)
+    {
+        m_lastInput = input.number;
+        m_state = Climbing.Move(m_state, input.key, stalks, m_column);
         SetPosition(Climbing.Position(m_state, 0f, stalks, m_column));
     }
 
@@ -77,7 +94,8 @@ public class NetClimber : NetObject
 
     Quaternion Facing()
     {
-        return Quaternion.Euler(0f, m_state.side == 0 ? FacingCamera : m_state.side * 90f, 0f);
+        int side = State.side;
+        return Quaternion.Euler(0f, side == 0 ? FacingCamera : side * 90f, 0f);
     }
 
     public override void Write(BinaryWriter w)
@@ -86,6 +104,7 @@ public class NetClimber : NetObject
         w.Write(m_position.y);
         w.Write(m_position.z);
         m_state.Write(w);
+        w.Write(m_lastInput);
         w.Write(m_column);
         w.Write(m_color);
         w.Write((byte)seeds);
@@ -96,6 +115,7 @@ public class NetClimber : NetObject
     {
         Vector3 position = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
         m_state = ClimberState.Read(r);
+        m_lastInput = r.ReadInt32();
         m_column = r.ReadByte();
         byte color = r.ReadByte();
         seeds = r.ReadByte();
@@ -103,19 +123,21 @@ public class NetClimber : NetObject
 
         if (!m_placed || color != m_color) SetColor(color);
         SetPosition(position);
+        if (m_prediction != null) m_prediction.Reconcile(m_state, m_lastInput);
     }
 
     void Update()
     {
         float blend = 1f - Mathf.Exp(-Smoothing * Time.deltaTime);
-        Vector3 shape = (int)m_state.Action < Shapes.Length ? Shapes[(int)m_state.Action] : Vector3.one;
+        int action = (int)State.Action;
+        Vector3 shape = action < Shapes.Length ? Shapes[action] : Vector3.one;
 
         if (seeds > m_seedsShown) m_pulse = SeedPulse;
         m_seedsShown = seeds;
         m_pulse = Mathf.Max(0f, m_pulse - SeedPulse * SeedPulseFade * Time.deltaTime);
         transform.localScale = Vector3.Lerp(transform.localScale, shape * (Size * (1f + m_pulse)), blend);
 
-        transform.position = Vector3.Lerp(transform.position, m_position, blend);
         transform.rotation = Quaternion.Slerp(transform.rotation, Facing(), blend);
+        if (!m_mine) transform.position = Vector3.Lerp(transform.position, m_position, blend);
     }
 }

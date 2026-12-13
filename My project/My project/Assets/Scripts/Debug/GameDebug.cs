@@ -74,6 +74,9 @@ public class GameDebug : MonoBehaviour
         NetDebugOverlay.NetworkedObjects = game.Linking.Count;
         Line("Me", m_client.PlayerName + ", player " + m_client.PlayerId + ", object " + game.MyId + ", " + Quality(m_client.PingMs, m_client.Connection));
 
+        PredictedClimber mine = game.Prediction;
+        if (mine != null) Line("Prediction", mine.Pending + " inputs without answer, " + mine.Corrections + " corrections");
+
         if (m_server != null)
             foreach (ClientProxy c in m_server.Clients)
                 Line("Client " + c.playerId, c.Name + ", " + c.address + ", object " + c.objectId +

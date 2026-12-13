@@ -31,6 +31,9 @@ public class SocketsUDPClient : MonoBehaviour
     public int PingMs { get; private set; }
     public string RefuseReason { get; private set; }   // null if the server did not refuse us
 
+    // How much of the time until the next tick has passed, from 0 to 1
+    public float TickPart { get { return Mathf.Clamp01(1f - (m_nextTick - Time.unscaledTime) / Connection.TickInterval); } }
+
     public event Action OnTick;   // the last moment to add messages to the packet of this tick
     public event Action<WelcomeDTO> OnWelcome;
     public event Action<int> OnPingMeasured;
