@@ -14,7 +14,6 @@ public class SocketsUDPClient : MonoBehaviour
     public string userName = "Player";
     public byte color;   // the one we ask for, the server can change it
 
-    const float TickInterval = 0.05f; // seconds, one packet per tick
     const float PingInterval = 0.25f; // seconds
     const float HelloInterval = 1f;   // seconds
     const float ServerTimeout = 5f;   // seconds of silence before the server counts as gone
@@ -141,7 +140,7 @@ public class SocketsUDPClient : MonoBehaviour
             Connection.delivery.ProcessTimedOutPackets();
             if (Time.unscaledTime >= m_nextTick && m_serverEndPoint != null)
             {
-                m_nextTick = Mathf.Max(m_nextTick + TickInterval, Time.unscaledTime);
+                m_nextTick = Mathf.Max(m_nextTick + Connection.TickInterval, Time.unscaledTime);
                 Tick();
             }
         }
@@ -238,9 +237,9 @@ public class SocketsUDPClient : MonoBehaviour
         Connection.SendReliable(Messages.Ready(new ReadyDTO { seed = CurrentGame.seed }));
     }
 
-    public void SendState(ClimberStateDTO state)
+    public void SendInput(InputDTO input)
     {
-        Connection.Send(Messages.ClimberState(state));
+        Connection.SendReliable(Messages.Input(input));
     }
 
     void ReceiveLoop()

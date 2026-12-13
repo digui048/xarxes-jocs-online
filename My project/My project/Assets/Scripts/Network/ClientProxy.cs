@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Net;
 
 // What the server knows about each player in the room
@@ -13,8 +14,9 @@ public class ClientProxy
     public int pingMs;         // measured and reported by the client
     public PingDTO? ping;      // not answered yet
     public int pingArrived;    // ms
-    public ClimberStateDTO state;   // the last one it sent, the server's world uses it on the next tick
-    public bool hasState;
+    public bool ready;         // it has the scene of this round open
+    public bool finished;      // all its keys of this round are here
+    public readonly Queue<InputDTO> inputs = new Queue<InputDTO>();   // the world applies them on the next tick
 
     public string Name { get { return data.playerName; } }
 }

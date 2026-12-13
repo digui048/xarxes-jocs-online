@@ -1,19 +1,13 @@
 using System;
 using System.Collections.Generic;
 
-// What each player tells the server about its own capsule
+// What a player does in one tick
 [Serializable]
-public struct ClimberStateDTO
+public struct InputDTO
 {
-    public int sequence;   // an older one that arrives later is ignored
-    public int id;
-    public float x;
-    public float y;
-    public float z;
-    public float rotY;
-    public int level;
-    public ClimberAction action;
-    public bool finished;   // its time is up, this is the last level it reached
+    public int number;       // 0, 1, 2... since its capsule appeared
+    public ClimberKey key;
+    public bool finished;    // its time is up, no more keys after this one
 }
 
 [Serializable]

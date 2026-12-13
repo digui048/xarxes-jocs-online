@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
@@ -8,13 +9,19 @@ public class WorldServer : MonoBehaviour
 {
     SocketsUDPServer m_server;
     List<GameObject> m_prefabs;   // index = type
+    Beanstalks m_stalks;
+    float m_start;
+
+    public event Action<NetClimber> OnClimberMoved;   // once for each input
 
     public LinkingContext Linking { get { return m_server != null ? m_server.Linking : null; } }
 
-    public void Begin(SocketsUDPServer server, List<GameObject> prefabs)
+    public void Begin(SocketsUDPServer server, List<GameObject> prefabs, Beanstalks stalks)
     {
         m_server = server;
         m_prefabs = prefabs;
+        m_stalks = stalks;
+        m_start = Time.unscaledTime;
         m_server.OnTick += Tick;
         m_server.OnPlayerGone += OnPlayerGone;
     }
@@ -54,17 +61,16 @@ public class WorldServer : MonoBehaviour
         Despawn(player.objectId);
     }
 
-    // True when the last state of every player has arrived
-    public bool EverybodyFinished(int hostId)
+    public bool EverybodyFinished()
     {
         foreach (ClientProxy player in m_server.Clients)
-            if (player.objectId != 0 && player.objectId != hostId && !(player.hasState && player.state.finished)) return false;
+            if (player.objectId != 0 && !player.finished) return false;
         return true;
     }
 
     void Tick()
     {
-        ApplyStates();
+        foreach (ClientProxy player in m_server.Clients) ApplyInputs(player);
         foreach (int id in Linking.Ids)
         {
             if (!Linking.Find(id).GetComponent<NetObject>().Moves) continue;
@@ -72,12 +78,21 @@ public class WorldServer : MonoBehaviour
         }
     }
 
-    public void ApplyStates()
+    // After a loss several come together, and all of them count. But nobody can have played more ticks than
+    // the ones that have passed, those wait
+    void ApplyInputs(ClientProxy player)
     {
-        foreach (ClientProxy player in m_server.Clients)
+        GameObject go = Linking.Find(player.objectId);
+        if (go == null) return;
+
+        NetClimber climber = go.GetComponent<NetClimber>();
+        int ticks = (int)((Time.unscaledTime - m_start) / Connection.TickInterval);
+        while (player.inputs.Count > 0 && player.inputs.Peek().number <= ticks)
         {
-            GameObject go = Linking.Find(player.objectId);
-            if (go != null && player.hasState) go.GetComponent<NetClimber>().SetState(player.state);
+            InputDTO input = player.inputs.Dequeue();
+            climber.Move(m_server.HasResults ? ClimberKey.None : input.key, m_stalks);
+            if (input.finished) player.finished = true;
+            if (OnClimberMoved != null) OnClimberMoved(climber);
         }
     }
 }

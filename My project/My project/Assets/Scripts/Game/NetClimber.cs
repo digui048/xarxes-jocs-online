@@ -1,13 +1,13 @@
 using System.IO;
 using UnityEngine;
 
-public enum ClimberAction : byte { Idle = 0, Jump = 1, Fall = 2, SuperJump = 3 }
-
-// The capsule of a player. It keeps the last known state, and what is on screen glides towards it
+// The capsule of a player. Only the server moves it, with the keys of that player, and what is on screen
+// glides towards the last known position
 public class NetClimber : NetObject
 {
     const float Smoothing = 20f;
     const float Size = 0.6f;
+    const float FacingCamera = 180f;
     const float SeedPulse = 0.5f;       // how much it grows when it takes a seed
     const float SeedPulseFade = 3f;     // per second
 
@@ -17,30 +17,44 @@ public class NetClimber : NetObject
         Vector3.one, new Vector3(0.85f, 1.15f, 0.85f), new Vector3(1.2f, 0.8f, 1.2f), new Vector3(0.7f, 1.4f, 0.7f),
     };
 
-    public bool isMine;              // moved by this PC, the server's copy arrives one round trip late
-    public int level;                // leaves climbed, 0 is the ground
-    public ClimberAction action;
-    public int seeds;                // taken in this round, only the server changes it
     public string playerName = "";
+    public int seeds;                // taken in this round
 
+    ClimberState m_state;
     byte m_column;                   // its beanstalk
     byte m_color;
     Vector3 m_position;
-    float m_rotY;
     bool m_placed;
     int m_seedsShown;
     float m_pulse;
 
     public override bool Moves { get { return true; } }
+    public ClimberState State { get { return m_state; } }
+    public int Level { get { return m_state.level; } }
     public int Column { get { return m_column; } }
     public int PlayerColor { get { return m_color; } }
 
     // Server: whose capsule it is, before it is sent for the first time
-    public void SetPlayer(PlayerDTO player, int column)
+    public void SetPlayer(PlayerDTO player, int column, Beanstalks stalks)
     {
         playerName = player.playerName;
         m_column = (byte)column;
         SetColor(player.color);
+        SetPosition(Climbing.Position(m_state, 0f, stalks, m_column));
+    }
+
+    // Server: one tick of its player
+    public void Move(ClimberKey key, Beanstalks stalks)
+    {
+        m_state = Climbing.Move(m_state, key, stalks, m_column);
+        SetPosition(Climbing.Position(m_state, 0f, stalks, m_column));
+    }
+
+    // Server
+    public void TakeSeed()
+    {
+        seeds++;
+        m_state = Climbing.TakeSeed(m_state);
     }
 
     void SetColor(byte color)
@@ -51,32 +65,19 @@ public class NetClimber : NetObject
     }
 
     // The first time it appears there, after that it glides
-    public void SetPose(Vector3 position, float rotY)
+    void SetPosition(Vector3 position)
     {
         m_position = position;
-        m_rotY = rotY;
-        if (!isMine && m_placed) return;
+        if (m_placed) return;
 
         m_placed = true;
         transform.position = position;
-        transform.rotation = Quaternion.Euler(0f, rotY, 0f);
+        transform.rotation = Facing();
     }
 
-    // Server: the state its player sent
-    public void SetState(ClimberStateDTO state)
+    Quaternion Facing()
     {
-        SetPose(new Vector3(state.x, state.y, state.z), state.rotY);
-        level = state.level;
-        action = state.action;
-    }
-
-    public ClimberStateDTO State(int sequence, bool finished)
-    {
-        return new ClimberStateDTO
-        {
-            sequence = sequence, id = id, x = m_position.x, y = m_position.y, z = m_position.z, rotY = m_rotY,
-            level = level, action = action, finished = finished,
-        };
+        return Quaternion.Euler(0f, m_state.side == 0 ? FacingCamera : m_state.side * 90f, 0f);
     }
 
     public override void Write(BinaryWriter w)
@@ -84,11 +85,9 @@ public class NetClimber : NetObject
         w.Write(m_position.x);
         w.Write(m_position.y);
         w.Write(m_position.z);
-        w.Write(m_rotY);
+        m_state.Write(w);
         w.Write(m_column);
         w.Write(m_color);
-        w.Write(level);
-        w.Write((byte)action);
         w.Write((byte)seeds);
         w.Write(playerName);
     }
@@ -96,34 +95,27 @@ public class NetClimber : NetObject
     public override void Read(BinaryReader r)
     {
         Vector3 position = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
-        float rotY = r.ReadSingle();
+        m_state = ClimberState.Read(r);
         m_column = r.ReadByte();
         byte color = r.ReadByte();
-        int newLevel = r.ReadInt32();
-        ClimberAction newAction = (ClimberAction)r.ReadByte();
         seeds = r.ReadByte();
         playerName = r.ReadString();
 
         if (!m_placed || color != m_color) SetColor(color);
-        if (isMine) return;
-
-        SetPose(position, rotY);
-        level = newLevel;
-        action = newAction;
+        SetPosition(position);
     }
 
     void Update()
     {
         float blend = 1f - Mathf.Exp(-Smoothing * Time.deltaTime);
-        Vector3 shape = (int)action < Shapes.Length ? Shapes[(int)action] : Vector3.one;
+        Vector3 shape = (int)m_state.Action < Shapes.Length ? Shapes[(int)m_state.Action] : Vector3.one;
 
         if (seeds > m_seedsShown) m_pulse = SeedPulse;
         m_seedsShown = seeds;
         m_pulse = Mathf.Max(0f, m_pulse - SeedPulse * SeedPulseFade * Time.deltaTime);
         transform.localScale = Vector3.Lerp(transform.localScale, shape * (Size * (1f + m_pulse)), blend);
 
-        if (isMine) return;
         transform.position = Vector3.Lerp(transform.position, m_position, blend);
-        transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.Euler(0f, m_rotY, 0f), blend);
+        transform.rotation = Quaternion.Slerp(transform.rotation, Facing(), blend);
     }
 }

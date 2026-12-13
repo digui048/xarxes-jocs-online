@@ -8,6 +8,8 @@ using System.IO;
 // After the header with the acks, [length][message] for each message
 public class Connection
 {
+    public const float TickInterval = 0.05f;   // seconds, each side sends one packet per tick
+
     static readonly Stopwatch s_watch = Stopwatch.StartNew();
 
     public readonly DeliveryNotificationManager delivery = new DeliveryNotificationManager();

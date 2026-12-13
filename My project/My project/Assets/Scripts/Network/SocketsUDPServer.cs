@@ -17,7 +17,6 @@ public class SocketsUDPServer : MonoBehaviour
     const int MaxChatLength = 200;
     const int MaxPacketSize = 64 * 1024;
     const float MaxClockStep = 0.5f;          // seconds
-    const float TickInterval = 0.05f;         // seconds, every client gets one packet per tick
     const int LeaveCopies = 3;
 
     // time: when it arrived, taken on the network thread
@@ -44,6 +43,7 @@ public class SocketsUDPServer : MonoBehaviour
     public event Action<ClientProxy> OnPlayerGone;
 
     public float RoundEnd { get; private set; }   // on Time.time
+    public bool HasResults { get { return m_results.results != null; } }
     public IReadOnlyList<ClientProxy> Clients { get { return m_clients; } }
 
     // It lasts as long as the server, so a new round does not reuse the IDs
@@ -106,7 +106,7 @@ public class SocketsUDPServer : MonoBehaviour
 
         if (m_running && Time.unscaledTime >= m_nextTick)
         {
-            m_nextTick = Mathf.Max(m_nextTick + TickInterval, Time.unscaledTime);
+            m_nextTick = Mathf.Max(m_nextTick + Connection.TickInterval, Time.unscaledTime);
             Tick();
         }
         SendDelayed();
@@ -294,14 +294,14 @@ public class SocketsUDPServer : MonoBehaviour
                 break;
             case MsgType.Ready:
                 ReadyDTO ready;
-                if (Messages.ReadReady(reader, out ready) && ready.seed == m_roundSeed) client.replication.Begin();
+                if (Messages.ReadReady(reader, out ready) && ready.seed == m_roundSeed) OnReady(client);
                 break;
             case MsgType.Leave:
                 RemoveClient(client, "left");
                 break;
-            case MsgType.ClimberState:
-                ClimberStateDTO state;
-                if (Messages.ReadClimberState(reader, out state)) OnClimberState(state, client);
+            case MsgType.Input:
+                InputDTO input;
+                if (Messages.ReadInput(reader, out input) && client.ready) client.inputs.Enqueue(input);
                 break;
             default:
                 Debug.Log("[SERVER] Unexpected " + msgType + " message, dropped");
@@ -338,7 +338,7 @@ public class SocketsUDPServer : MonoBehaviour
         if (OnPlayerJoined != null) OnPlayerJoined(client);
 
         if (m_roundSeed != 0) SendGameStart(client);
-        if (m_results.results != null) connection.SendReliable(Messages.GameOver(m_results));
+        if (HasResults) connection.SendReliable(Messages.GameOver(m_results));
     }
 
     void OnChat(string text, ClientProxy client)
@@ -353,14 +353,11 @@ public class SocketsUDPServer : MonoBehaviour
         BroadcastReliable(Messages.Chat(line));
     }
 
-    // Only of its own capsule, and never going back to an older one
-    void OnClimberState(ClimberStateDTO state, ClientProxy client)
+    // The inputs that came before this were for the capsule of the last round
+    void OnReady(ClientProxy client)
     {
-        if (client.objectId == 0 || state.id != client.objectId) return;
-        if (client.hasState && state.sequence <= client.state.sequence) return;
-
-        client.state = state;
-        client.hasState = true;
+        client.ready = true;
+        client.replication.Begin();
     }
 
     // null if the player can come in
@@ -401,8 +398,10 @@ public class SocketsUDPServer : MonoBehaviour
         foreach (ClientProxy c in m_clients)
         {
             c.objectId = 0;
-            c.hasState = false;
-            c.replication.Stop();   // until its scene is open again
+            c.ready = false;
+            c.finished = false;
+            c.inputs.Clear();
+            c.replication.Stop();
         }
         Debug.Log("[SERVER] Round started with " + m_clients.Count + " players");
         return new GameStartDTO { seed = m_roundSeed, timeLeft = duration };

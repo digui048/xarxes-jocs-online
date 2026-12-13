@@ -31,6 +31,7 @@ public class SeedSpawner : MonoBehaviour
         m_world = world;
         m_stalks = stalks;
         m_nextSpawn = Time.time + SpawnInterval;
+        m_world.OnClimberMoved += OnClimberMoved;
     }
 
     public void AddClimber(NetClimber climber)
@@ -44,6 +45,7 @@ public class SeedSpawner : MonoBehaviour
     {
         foreach (Seed seed in m_seeds) m_world.Despawn(seed.id);
         m_seeds.Clear();
+        m_world.OnClimberMoved -= OnClimberMoved;
         m_world = null;
     }
 
@@ -51,42 +53,42 @@ public class SeedSpawner : MonoBehaviour
     {
         if (m_world == null) return;
 
-        // backwards because they are removed while looping
-        for (int i = m_seeds.Count - 1; i >= 0; i--)
-        {
-            if (!Check(m_seeds[i])) continue;
-            m_world.Despawn(m_seeds[i].id);
-            m_seeds.RemoveAt(i);
-        }
+        foreach (Seed seed in m_seeds.FindAll(s => s.climber == null || Time.time > s.dieAt)) Remove(seed);
 
         if (Time.time < m_nextSpawn) return;
         m_nextSpawn = Time.time + SpawnInterval;
         Spawn();
     }
 
-    // True if the seed has to disappear. A jump always lands, so whoever was going to this leaf takes it
-    // when it stands on it, or when the next jump has already started
-    bool Check(Seed seed)
+    // A jump always lands, so whoever was going to this leaf takes the seed when it stands on it, or when the
+    // next jump has already started
+    void OnClimberMoved(NetClimber climber)
     {
-        if (seed.climber == null || Time.time > seed.dieAt) return true;
+        Seed seed = m_seeds.Find(s => s.climber == climber);
+        if (seed == null) return;
 
-        if (seed.climber.level == seed.level) seed.reached = true;
-        if (!seed.reached) return false;
-        if (seed.climber.level == seed.level && seed.climber.action != ClimberAction.Idle) return false;
+        if (climber.Level == seed.level) seed.reached = true;
+        if (!seed.reached || climber.Level == seed.level && climber.State.InTheAir) return;
 
-        seed.climber.seeds++;
-        return true;
+        climber.TakeSeed();
+        Remove(seed);
+    }
+
+    void Remove(Seed seed)
+    {
+        m_world.Despawn(seed.id);
+        m_seeds.Remove(seed);
     }
 
     // For a random player among the ones who have no seed on their beanstalk
     void Spawn()
     {
         List<NetClimber> free = m_climbers.FindAll(c => c != null &&
-            c.level + MaxLeavesAbove <= Beanstalks.Levels && !m_seeds.Exists(s => s.climber == c));
+            c.Level + MaxLeavesAbove <= Beanstalks.Levels && !m_seeds.Exists(s => s.climber == c));
         if (free.Count == 0) return;
 
         NetClimber climber = free[Random.Range(0, free.Count)];
-        int level = climber.level + Random.Range(MinLeavesAbove, MaxLeavesAbove + 1);
+        int level = climber.Level + Random.Range(MinLeavesAbove, MaxLeavesAbove + 1);
 
         NetObject seed = m_world.Spawn(SeedType);
         seed.transform.position = m_stalks.Stand(climber.Column, level) + Vector3.down * BelowCapsule;

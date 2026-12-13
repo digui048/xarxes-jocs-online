@@ -3,37 +3,25 @@ using System.IO;
 
 public static class Serializer
 {
-    public static byte[] Serialize(ClimberStateDTO dto)
+    public static byte[] Serialize(InputDTO dto)
     {
         MemoryStream stream = new MemoryStream();
         BinaryWriter writer = new BinaryWriter(stream);
 
-        writer.Write(dto.sequence);
-        writer.Write(dto.id);
-        writer.Write(dto.x);
-        writer.Write(dto.y);
-        writer.Write(dto.z);
-        writer.Write(dto.rotY);
-        writer.Write(dto.level);
-        writer.Write((byte)dto.action);
+        writer.Write(dto.number);
+        writer.Write((byte)dto.key);
         writer.Write(dto.finished);
 
         return stream.ToArray();
     }
 
-    public static ClimberStateDTO DeserializeClimberState(byte[] data)
+    public static InputDTO DeserializeInput(byte[] data)
     {
         BinaryReader reader = new BinaryReader(new MemoryStream(data));
-        ClimberStateDTO dto = new ClimberStateDTO();
+        InputDTO dto = new InputDTO();
 
-        dto.sequence = reader.ReadInt32();
-        dto.id = reader.ReadInt32();
-        dto.x = reader.ReadSingle();
-        dto.y = reader.ReadSingle();
-        dto.z = reader.ReadSingle();
-        dto.rotY = reader.ReadSingle();
-        dto.level = reader.ReadInt32();
-        dto.action = (ClimberAction)reader.ReadByte();
+        dto.number = reader.ReadInt32();
+        dto.key = (ClimberKey)reader.ReadByte();
         dto.finished = reader.ReadBoolean();
 
         return dto;
