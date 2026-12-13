@@ -12,7 +12,14 @@ public class Connection
 
     public readonly DeliveryNotificationManager delivery = new DeliveryNotificationManager();
 
+    readonly ReliableChannel m_events = new ReliableChannel(MsgType.Events);
     readonly List<byte[]> m_waiting = new List<byte[]>();
+
+    public Connection()
+    {
+        delivery.onDeliverySuccess += m_events.HandleDeliverySuccess;
+        delivery.onDeliveryFailure += m_events.HandleDeliveryFailure;
+    }
 
     // ms since the game was opened, the same for the network threads
     public static int Now()
@@ -20,10 +27,16 @@ public class Connection
         return (int)s_watch.ElapsedMilliseconds;
     }
 
-    // It leaves in the packet of the next tick
+    // It leaves in the packet of the next tick, and it can be lost
     public void Send(byte[] message)
     {
         m_waiting.Add(message);
+    }
+
+    // It leaves in every packet until the other side has it
+    public void SendReliable(byte[] message)
+    {
+        m_events.Send(message);
     }
 
     // Every tick, also without messages: the other side needs the acks
@@ -32,19 +45,29 @@ public class Connection
         MemoryStream stream = new MemoryStream();
         BinaryWriter writer = new BinaryWriter(stream);
 
-        delivery.WriteSequenceNumber(writer);
+        int packet = delivery.WriteSequenceNumber(writer);
         delivery.WritePendingAcks(writer);
-        foreach (byte[] message in m_waiting)
+
+        // First, because the rest can depend on them
+        byte[] events = m_events.WritePacket();
+        if (events != null)
         {
-            writer.Write((ushort)message.Length);
-            writer.Write(message);
+            WriteMessage(writer, events);
+            m_events.OnSent(packet);
         }
+        foreach (byte[] message in m_waiting) WriteMessage(writer, message);
         m_waiting.Clear();
 
         return stream.ToArray();
     }
 
-    // The messages inside. None if the packet is old, or if it is not one of ours
+    static void WriteMessage(BinaryWriter writer, byte[] message)
+    {
+        writer.Write((ushort)message.Length);
+        writer.Write(message);
+    }
+
+    // The new messages inside. None if the packet is old, or if it is not one of ours
     public List<byte[]> ReadPacket(byte[] data)
     {
         List<byte[]> messages = new List<byte[]>();
@@ -59,10 +82,19 @@ public class Connection
                 int length = reader.ReadUInt16();
                 byte[] message = reader.ReadBytes(length);
                 if (message.Length < length) throw new EndOfStreamException();
-                messages.Add(message);
+
+                if (length > 0 && message[0] == (byte)MsgType.Events) ReadEvents(message, messages);
+                else messages.Add(message);
             }
         }
         catch (EndOfStreamException) { UnityEngine.Debug.Log("[NET] Dropped a broken packet (" + data.Length + " bytes)"); }
         return messages;
+    }
+
+    void ReadEvents(byte[] message, List<byte[]> messages)
+    {
+        BinaryReader reader = new BinaryReader(new MemoryStream(message));
+        reader.ReadByte();
+        m_events.ReadPacket(reader, messages.Add);
     }
 }

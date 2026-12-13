@@ -20,10 +20,12 @@ public class SocketsUDPClient : MonoBehaviour
     const float ServerTimeout = 5f;   // seconds of silence before the server counts as gone
     const float MaxClockStep = 0.5f;  // seconds
     const int LeaveCopies = 3;
+    const int MaxChatLines = 100;
 
-    public List<string> CurrentPlayers { get; } = new List<string>();
-    public Dictionary<string, PlayerDTO> PlayerData { get; } = new Dictionary<string, PlayerDTO>();
+    public List<PlayerDTO> Players { get; private set; } = new List<PlayerDTO>();
+    public List<string> ChatHistory { get; } = new List<string>();
     public GameStartDTO CurrentGame { get; private set; }
+    public GameOverDTO LastResults { get; private set; }   // they can arrive before the game scene is ready
     public float RoundEnd { get; private set; }     // on Time.time
     public string PlayerName { get; private set; }  // the server can change the one we asked for
     public int PlayerId { get; private set; }   // the server gives it in Welcome
@@ -33,7 +35,8 @@ public class SocketsUDPClient : MonoBehaviour
     public event Action OnTick;   // the last moment to add messages to the packet of this tick
     public event Action<WelcomeDTO> OnWelcome;
     public event Action<int> OnPingMeasured;
-    public event Action<List<string>> OnPlayersUpdated;
+    public event Action OnPlayersUpdated;
+    public event Action OnChatUpdated;
     public event Action<GameStartDTO> OnGameStarted;
     public event Action<BinaryReader> OnReplication;
     public event Action<GameOverDTO> OnGameOver;
@@ -51,7 +54,6 @@ public class SocketsUDPClient : MonoBehaviour
     volatile bool m_running;
     volatile bool m_sessionOver;
     bool m_welcomed;
-    bool m_hasPlayers;
     float m_clock;
     float m_lastHeard;
     float m_nextTick;
@@ -76,7 +78,6 @@ public class SocketsUDPClient : MonoBehaviour
         m_running = true;
         m_sessionOver = false;
         m_welcomed = false;
-        m_hasPlayers = false;
         m_serverEndPoint = null;
         m_nextHello = 0f;
         m_nextPing = 0f;
@@ -84,9 +85,10 @@ public class SocketsUDPClient : MonoBehaviour
         PingMs = 0;
         RefuseReason = null;
 
-        CurrentPlayers.Clear();
-        PlayerData.Clear();
+        Players.Clear();
+        ChatHistory.Clear();
         CurrentGame = new GameStartDTO();
+        LastResults = new GameOverDTO();
 
         StartThread(ClientThread);
     }
@@ -106,8 +108,7 @@ public class SocketsUDPClient : MonoBehaviour
         lock (m_threads) { threads = m_threads.ToArray(); m_threads.Clear(); }
         foreach (Thread t in threads) if (t != Thread.CurrentThread) t.Join(500);
 
-        CurrentPlayers.Clear();
-        PlayerData.Clear();
+        Players.Clear();
         Debug.Log("[CLIENT] Stopped");
     }
 
@@ -149,22 +150,23 @@ public class SocketsUDPClient : MonoBehaviour
 
     void Tick()
     {
-        // Any of the answers can be lost, so the Hello is repeated until both have arrived
-        bool inRoom = m_welcomed && m_hasPlayers;
-        if (!inRoom && Time.unscaledTime >= m_nextHello)
+        if (!m_welcomed)
         {
+            // The server does not know us yet, so this one is repeated by hand
+            if (Time.unscaledTime < m_nextHello) return;
             m_nextHello = Time.unscaledTime + HelloInterval;
             PlayerDTO me = new PlayerDTO { playerName = userName, color = color };
             Connection.Send(Messages.Hello(new HelloDTO { version = Messages.GameVersion, player = me }));
         }
-        else if (!m_welcomed) return;   // the server does not know us yet
-
-        if (inRoom && Time.unscaledTime >= m_nextPing)
+        else
         {
-            m_nextPing = Time.unscaledTime + PingInterval;
-            Connection.Send(Messages.Ping(new PingDTO { time = Connection.Now(), pingMs = PingMs }));
+            if (Time.unscaledTime >= m_nextPing)
+            {
+                m_nextPing = Time.unscaledTime + PingInterval;
+                Connection.Send(Messages.Ping(new PingDTO { time = Connection.Now(), pingMs = PingMs }));
+            }
+            if (OnTick != null) OnTick();
         }
-        if (inRoom && OnTick != null) OnTick();
         SendPacket(Connection.WritePacket());
     }
 
@@ -217,12 +219,18 @@ public class SocketsUDPClient : MonoBehaviour
         {
             for (int i = 0; i < LeaveCopies; i++)
             {
-                Connection.Send(Messages.Text("LEAVE:"));
+                Connection.Send(Messages.Leave());
                 m_sender.SendNow(Connection.WritePacket(), m_serverEndPoint);
             }
         }
         catch (SocketException e) { Debug.Log("[CLIENT] Send failed: " + e.SocketErrorCode); }
         catch (ObjectDisposedException) { }
+    }
+
+    // The server sends it back to everybody, so it is not added to the history here
+    public void SendChat(string text)
+    {
+        if (m_welcomed && !string.IsNullOrWhiteSpace(text)) Connection.SendReliable(Messages.Chat(text));
     }
 
     public void SendState(ClimberStateDTO state)
@@ -280,10 +288,14 @@ public class SocketsUDPClient : MonoBehaviour
 
         switch (msgType)
         {
-            case MsgType.Text:
-                string text = Messages.ReadText(reader);
-                if (text != null) OnTextReceived(text);
-                else Debug.Log("[CLIENT] Dropped a broken Text message");
+            case MsgType.Chat:
+                string line = Messages.ReadText(reader);
+                if (line != null) OnChatLine(line);
+                else Debug.Log("[CLIENT] Dropped a broken Chat message");
+                break;
+            case MsgType.Leave:
+                Debug.Log("[CLIENT] The server has closed the room");
+                m_sessionOver = true;
                 break;
             case MsgType.Welcome:
                 WelcomeDTO welcome;
@@ -299,18 +311,18 @@ public class SocketsUDPClient : MonoBehaviour
                 if (Messages.ReadPong(reader, out pong)) OnPong(time - pong.time - pong.waited);
                 else Debug.Log("[CLIENT] Dropped a broken Pong message");
                 break;
-            case MsgType.Player:
-                PlayerDTO dto;
-                if (Messages.ReadPlayer(reader, out dto)) PlayerData[dto.playerName] = dto;
-                else Debug.Log("[CLIENT] Dropped a broken Player message");
+            case MsgType.PlayerList:
+                List<PlayerDTO> players;
+                if (Messages.ReadPlayerList(reader, out players)) OnPlayerList(players);
+                else Debug.Log("[CLIENT] Dropped a broken PlayerList message");
                 break;
             case MsgType.Replication:
                 if (OnReplication != null) OnReplication(reader);
                 break;
             case MsgType.GameOver:
                 GameOverDTO results;
-                if (!Messages.ReadGameOver(reader, out results)) Debug.Log("[CLIENT] Dropped a broken GameOver message");
-                else if (OnGameOver != null) OnGameOver(results);
+                if (Messages.ReadGameOver(reader, out results)) OnResults(results);
+                else Debug.Log("[CLIENT] Dropped a broken GameOver message");
                 break;
             case MsgType.GameStart:
                 GameStartDTO game;
@@ -325,8 +337,6 @@ public class SocketsUDPClient : MonoBehaviour
 
     void OnWelcomed(WelcomeDTO welcome)
     {
-        if (m_welcomed) return;   // every repeated Hello is answered
-
         m_welcomed = true;
         PlayerId = welcome.playerId;
         PlayerName = welcome.name;
@@ -349,41 +359,30 @@ public class SocketsUDPClient : MonoBehaviour
 
     void OnGameStart(GameStartDTO game)
     {
-        if (!m_welcomed) return;   // they can arrive in the other order, the server will repeat it
-
-        Connection.Send(Messages.Ready(new ReadyDTO { seed = game.seed }));
-        if (game.seed == CurrentGame.seed) return;
-
         CurrentGame = game;
         RoundEnd = Time.time + game.timeLeft;
         Debug.Log("[CLIENT] Round started, the ID of my capsule is " + game.yourId);
         if (OnGameStarted != null) OnGameStarted(game);
     }
 
-    void OnTextReceived(string text)
+    void OnResults(GameOverDTO results)
     {
-        if (text.StartsWith("PLAYERS:", StringComparison.Ordinal))
-        {
-            string names = text.Substring("PLAYERS:".Length);
+        LastResults = results;
+        if (OnGameOver != null) OnGameOver(results);
+    }
 
-            bool changed = string.Join(",", CurrentPlayers) != names;
-            CurrentPlayers.Clear();
-            if (names.Length > 0) CurrentPlayers.AddRange(names.Split(','));   // "" would give one empty name
+    void OnPlayerList(List<PlayerDTO> players)
+    {
+        Players = players;
+        Debug.Log("[CLIENT] Players: " + string.Join(", ", players.ConvertAll(p => p.playerName)));
+        if (OnPlayersUpdated != null) OnPlayersUpdated();
+    }
 
-            // Forget the data of players that are not in the room any more
-            List<string> gone = new List<string>();
-            foreach (string name in PlayerData.Keys) if (!CurrentPlayers.Contains(name)) gone.Add(name);
-            foreach (string name in gone) PlayerData.Remove(name);
-
-            m_hasPlayers = true;
-
-            if (changed) Debug.Log("[CLIENT] Players: " + names);
-            if (OnPlayersUpdated != null) OnPlayersUpdated(CurrentPlayers);
-        }
-        else
-        {
-            Debug.Log("[CLIENT] Received: " + text);
-        }
+    void OnChatLine(string line)
+    {
+        ChatHistory.Add(line);
+        if (ChatHistory.Count > MaxChatLines) ChatHistory.RemoveAt(0);
+        if (OnChatUpdated != null) OnChatUpdated();
     }
 
     void StartThread(ThreadStart work)

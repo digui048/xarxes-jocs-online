@@ -14,11 +14,11 @@ public class SocketsUDPServer : MonoBehaviour
 
     const int MaxPlayers = 6;
     const int MaxNameLength = 16;
+    const int MaxChatLength = 200;
     const int MaxPacketSize = 64 * 1024;
     const float MaxClockStep = 0.5f;          // seconds
     const float TickInterval = 0.05f;         // seconds, every client gets one packet per tick
-    const float StartInterval = 0.2f;         // seconds between copies of GameStart, until the client says it is in
-    const float PlayersInterval = 2f;         // seconds between copies of the player list in the waiting room
+    const int LeaveCopies = 3;
 
     // time: when it arrived, taken on the network thread
     struct Packet { public byte[] data; public EndPoint from; public int time; }
@@ -32,17 +32,16 @@ public class SocketsUDPServer : MonoBehaviour
     volatile bool m_listening;
     float m_clock;
     int m_nextId;
-    int m_roundSeed;   // 0 in the waiting room
+    int m_roundSeed;         // 0 in the waiting room
+    GameOverDTO m_results;   // of the current round, once it has finished
     float m_nextTick;
-    float m_nextStart;
-    float m_nextPlayers;
 
     public bool IsRunning { get { return m_running; } }
     public bool IsListening { get { return m_running && m_listening; } }
 
     public event Action OnTick;   // the last moment to add messages to the packets of this tick
     public event Action<ClientProxy> OnPlayerJoined;
-    public event Action<ClientProxy, string> OnPlayerGone;   // who, and "left" or "timed out"
+    public event Action<ClientProxy> OnPlayerGone;
 
     public float RoundEnd { get; private set; }   // on Time.time
     public IReadOnlyList<ClientProxy> Clients { get { return m_clients; } }
@@ -76,6 +75,9 @@ public class SocketsUDPServer : MonoBehaviour
         if (!m_running) return;
         m_running = false;
         m_listening = false;
+
+        // The socket closes now, so there is no time to know if it arrives
+        for (int i = 0; i < LeaveCopies; i++) SendLeave();
 
         // Closing the socket unblocks ReceiveFrom(). No Shutdown(): UDP has no connection
         if (m_socket != null) { try { m_socket.Close(); } catch { } m_socket = null; }
@@ -132,9 +134,6 @@ public class SocketsUDPServer : MonoBehaviour
 
     void Tick()
     {
-        if (m_roundSeed != 0) SendGameStarts();
-        else RepeatPlayers();
-
         if (OnTick != null) OnTick();
         foreach (ClientProxy c in m_clients)
         {
@@ -159,6 +158,19 @@ public class SocketsUDPServer : MonoBehaviour
         try { m_sender.Send(packet, to); }
         catch (SocketException e) { Debug.Log("[SERVER] Send failed: " + e.SocketErrorCode); }
         catch (ObjectDisposedException) { }
+    }
+
+    void SendLeave()
+    {
+        if (m_sender == null) return;
+
+        foreach (ClientProxy c in m_clients)
+        {
+            c.connection.Send(Messages.Leave());
+            try { m_sender.SendNow(c.connection.WritePacket(), c.address); }
+            catch (SocketException e) { Debug.Log("[SERVER] Send failed: " + e.SocketErrorCode); }
+            catch (ObjectDisposedException) { }
+        }
     }
 
     void SendDelayed()
@@ -264,8 +276,7 @@ public class SocketsUDPServer : MonoBehaviour
         switch (msgType)
         {
             case MsgType.Hello:
-                Welcome(client);   // it repeats it until it gets the answer
-                break;
+                break;   // a copy, the Welcome is already on its way
             case MsgType.Ping:
                 PingDTO ping;
                 if (!Messages.ReadPing(reader, out ping)) break;
@@ -273,12 +284,12 @@ public class SocketsUDPServer : MonoBehaviour
                 client.ping = ping;
                 client.pingArrived = time;
                 break;
-            case MsgType.Ready:
-                ReadyDTO ready;
-                if (Messages.ReadReady(reader, out ready)) client.readySeed = ready.seed;
+            case MsgType.Chat:
+                string text = Messages.ReadText(reader);
+                if (!string.IsNullOrWhiteSpace(text)) OnChat(text.Trim(), client);
                 break;
-            case MsgType.Text:
-                if (Messages.ReadText(reader) == "LEAVE:") RemoveClient(client, "left");
+            case MsgType.Leave:
+                RemoveClient(client, "left");
                 break;
             case MsgType.ClimberState:
                 ClimberStateDTO state;
@@ -310,14 +321,25 @@ public class SocketsUDPServer : MonoBehaviour
         };
         m_clients.Add(client);
         Debug.Log("[SERVER] " + client.Name + " joined from " + from + " as player " + client.playerId);
+
+        connection.SendReliable(Messages.Welcome(new WelcomeDTO { playerId = client.playerId, name = client.Name }));
+        BroadcastPlayers();
         if (OnPlayerJoined != null) OnPlayerJoined(client);
-        Welcome(client);
+
+        if (m_roundSeed != 0) SendGameStart(client);
+        if (m_results.results != null) connection.SendReliable(Messages.GameOver(m_results));
     }
 
-    void Welcome(ClientProxy client)
+    void OnChat(string text, ClientProxy client)
     {
-        client.connection.Send(Messages.Welcome(new WelcomeDTO { playerId = client.playerId, name = client.Name }));
-        BroadcastPlayers();
+        if (text.Length > MaxChatLength) text = text.Substring(0, MaxChatLength);
+        Announce(client.Name + ": " + text);
+    }
+
+    void Announce(string line)
+    {
+        Debug.Log("[SERVER] " + line);
+        BroadcastReliable(Messages.Chat(line));
     }
 
     // Only of its own capsule, and never going back to an older one
@@ -341,8 +363,7 @@ public class SocketsUDPServer : MonoBehaviour
 
     string CleanName(string name)
     {
-        // A comma would break the PLAYERS list, and < > are the tags of the texts
-        name = name.Replace(",", "").Replace("<", "").Replace(">", "").Trim();
+        name = name.Replace("<", "").Replace(">", "").Trim();   // they are the tags of the texts
         if (name.Length > MaxNameLength) name = name.Substring(0, MaxNameLength).Trim();
         if (name.Length > 0) return name;
 
@@ -360,12 +381,12 @@ public class SocketsUDPServer : MonoBehaviour
         return (byte)color;
     }
 
-    // Nobody has a capsule yet, the game creates them
+    // Nobody has a capsule yet. The game creates them and then calls StartRound
     public GameStartDTO NewRound(float duration)
     {
         m_roundSeed = new System.Random().Next(1, int.MaxValue);
         RoundEnd = Time.time + duration;
-        m_nextStart = 0f;
+        m_results = new GameOverDTO();
         foreach (ClientProxy c in m_clients)
         {
             c.objectId = 0;
@@ -375,32 +396,24 @@ public class SocketsUDPServer : MonoBehaviour
         return new GameStartDTO { seed = m_roundSeed, timeLeft = duration };
     }
 
-    // To whoever has not said that it is in the round: its GameStart was lost, or it has just joined
-    void SendGameStarts()
+    public void StartRound()
     {
-        if (Time.unscaledTime < m_nextStart) return;
-        m_nextStart = Time.unscaledTime + StartInterval;
+        foreach (ClientProxy c in m_clients) SendGameStart(c);
+    }
 
-        GameStartDTO game = new GameStartDTO { seed = m_roundSeed, timeLeft = Mathf.Max(0f, RoundEnd - Time.time) };
-        foreach (ClientProxy c in m_clients)
+    void SendGameStart(ClientProxy client)
+    {
+        client.connection.SendReliable(Messages.GameStart(new GameStartDTO
         {
-            if (c.readySeed == m_roundSeed) continue;
-            game.yourId = c.objectId;
-            c.connection.Send(Messages.GameStart(game));
-        }
+            seed = m_roundSeed, timeLeft = Mathf.Max(0f, RoundEnd - Time.time), yourId = client.objectId,
+        }));
     }
 
-    // The last one can be lost, and nothing else would correct it
-    void RepeatPlayers()
+    // Who joins from now on gets them too
+    public void EndRound(GameOverDTO results)
     {
-        if (Time.unscaledTime < m_nextPlayers) return;
-        m_nextPlayers = Time.unscaledTime + PlayersInterval;
-        BroadcastPlayers();
-    }
-
-    public void BroadcastGameOver(GameOverDTO results)
-    {
-        Broadcast(Messages.GameOver(results));
+        m_results = results;
+        BroadcastReliable(Messages.GameOver(results));
     }
 
     void RemoveClient(ClientProxy client, string reason)
@@ -408,11 +421,11 @@ public class SocketsUDPServer : MonoBehaviour
         m_clients.Remove(client);
         BroadcastPlayers();
 
-        Debug.Log("[SERVER] " + client.Name + " " + reason);
-        if (OnPlayerGone != null) OnPlayerGone(client, reason);
+        Announce(client.Name + " " + reason);
+        if (OnPlayerGone != null) OnPlayerGone(client);
     }
 
-    // A closed window or a crash sends no LEAVE:
+    // A crash sends no Leave
     void CheckTimeouts()
     {
         foreach (ClientProxy c in m_clients) c.connection.delivery.ProcessTimedOutPackets();
@@ -437,20 +450,18 @@ public class SocketsUDPServer : MonoBehaviour
         return m_clients.Find(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
     }
 
-    public string[] GetPlayerNames()
-    {
-        return m_clients.ConvertAll(c => c.Name).ToArray();
-    }
-
-    // Everybody's data goes before the list, so the clients have it when the list arrives
     void BroadcastPlayers()
     {
-        foreach (ClientProxy c in m_clients) Broadcast(Messages.Player(c.data));
-        Broadcast(Messages.Text("PLAYERS:" + string.Join(",", GetPlayerNames())));
+        BroadcastReliable(Messages.PlayerList(m_clients.ConvertAll(c => c.data)));
     }
 
     public void Broadcast(byte[] message)
     {
         foreach (ClientProxy c in m_clients) c.connection.Send(message);
+    }
+
+    void BroadcastReliable(byte[] message)
+    {
+        foreach (ClientProxy c in m_clients) c.connection.SendReliable(message);
     }
 }

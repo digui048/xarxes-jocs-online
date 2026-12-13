@@ -1,31 +1,28 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 
 public enum MsgType : byte
 {
-    Text = 1,
-    Player = 2,
-    ClimberState = 3,
-    GameStart = 4,
-    GameOver = 5,
-    Replication = 6,
-    Hello = 7,
-    Welcome = 8,
-    Refuse = 9,
-    Ping = 10,
-    Pong = 11,
-    Ready = 12,
+    Hello = 1,
+    Welcome = 2,
+    Refuse = 3,
+    Leave = 4,
+    Ping = 5,
+    Pong = 6,
+    Events = 7,       // the ones that cannot be lost, inside a ReliableChannel
+    PlayerList = 8,
+    Chat = 9,
+    GameStart = 10,
+    GameOver = 11,
+    Replication = 12,
+    ClimberState = 13,
 }
 
 // Every message: one MsgType byte, then the content
 public static class Messages
 {
-    public const int GameVersion = 10;   // one more every time the messages change
-
-    public static byte[] Text(string text)
-    {
-        return WrapText(MsgType.Text, text);
-    }
+    public const int GameVersion = 11;   // one more every time the messages change
 
     public static byte[] Hello(HelloDTO dto)
     {
@@ -42,6 +39,18 @@ public static class Messages
         return WrapText(MsgType.Refuse, reason);
     }
 
+    // From a client, or from the server when it closes
+    public static byte[] Leave()
+    {
+        return new byte[] { (byte)MsgType.Leave };
+    }
+
+    // From a client, only what it wrote. The server adds the name before sending it to everybody
+    public static byte[] Chat(string text)
+    {
+        return WrapText(MsgType.Chat, text);
+    }
+
     public static byte[] Ping(PingDTO dto)
     {
         return Wrap(MsgType.Ping, Serializer.Serialize(dto));
@@ -52,9 +61,9 @@ public static class Messages
         return Wrap(MsgType.Pong, Serializer.Serialize(dto));
     }
 
-    public static byte[] Player(PlayerDTO dto)
+    public static byte[] PlayerList(List<PlayerDTO> players)
     {
-        return Wrap(MsgType.Player, Serializer.Serialize(dto));
+        return Wrap(MsgType.PlayerList, Serializer.Serialize(players));
     }
 
     public static byte[] ClimberState(ClimberStateDTO dto)
@@ -65,11 +74,6 @@ public static class Messages
     public static byte[] GameOver(GameOverDTO dto)
     {
         return Wrap(MsgType.GameOver, Serializer.Serialize(dto));
-    }
-
-    public static byte[] Ready(ReadyDTO dto)
-    {
-        return Wrap(MsgType.Ready, Serializer.Serialize(dto));
     }
 
     public static byte[] GameStart(GameStartDTO dto)
@@ -120,9 +124,9 @@ public static class Messages
         return Read(reader, Serializer.DeserializePong, out dto);
     }
 
-    public static bool ReadPlayer(BinaryReader reader, out PlayerDTO dto)
+    public static bool ReadPlayerList(BinaryReader reader, out List<PlayerDTO> players)
     {
-        return Read(reader, Serializer.DeserializePlayer, out dto);
+        return Read(reader, Serializer.DeserializePlayerList, out players);
     }
 
     public static bool ReadClimberState(BinaryReader reader, out ClimberStateDTO dto)
@@ -133,11 +137,6 @@ public static class Messages
     public static bool ReadGameOver(BinaryReader reader, out GameOverDTO dto)
     {
         return Read(reader, Serializer.DeserializeGameOver, out dto);
-    }
-
-    public static bool ReadReady(BinaryReader reader, out ReadyDTO dto)
-    {
-        return Read(reader, Serializer.DeserializeReady, out dto);
     }
 
     public static bool ReadGameStart(BinaryReader reader, out GameStartDTO dto)

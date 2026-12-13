@@ -15,13 +15,9 @@ public class LobbyUI : MonoBehaviour
     // Shown on the menu when the game scene sends us back, for example when the server is gone
     public static string PendingStatus = "";
 
-    [Header("Network: the room and the game")]
+    [Header("Network")]
     public SocketsUDPServer udpServer;
     public SocketsUDPClient udpClient;
-
-    [Header("Network: the chat")]
-    public SocketsTCPServer tcpServer;
-    public SocketsTCPClient tcpClient;
 
     [Header("Screens")]
     public GameObject menuPanel;
@@ -50,30 +46,15 @@ public class LobbyUI : MonoBehaviour
     bool m_hosting;
     float m_connectTimer;
     string m_roomTitle = "";
-    string m_chatStatus = "";
     bool m_focusChat;
-
-    bool ServersRunning { get { return udpServer.IsRunning && tcpServer.IsRunning; } }
-    bool ServersListening { get { return udpServer.IsListening && tcpServer.IsListening; } }
-
-    // The room works without the chat, for example if a firewall only blocks TCP
-    string ChatStatus
-    {
-        get
-        {
-            if (tcpClient.IsConnected) return "";
-            return tcpClient.IsRunning ? "Connecting to the chat..." : "The chat is not available";
-        }
-    }
 
     void Awake()
     {
-        tcpClient.OnChatMessageReceived += OnChatMessageReceived;
         udpClient.OnWelcome += OnWelcome;
         udpClient.OnPingMeasured += OnPingMeasured;
-        udpClient.OnPlayersUpdated += OnPlayersUpdated;
+        udpClient.OnPlayersUpdated += ShowPlayers;
+        udpClient.OnChatUpdated += ShowChat;
         udpClient.OnGameStarted += OnGameStarted;
-        udpServer.OnPlayerGone += OnPlayerGone;
 
         chatInput.onSubmit.AddListener(OnChatSubmitted);
 
@@ -90,15 +71,13 @@ public class LobbyUI : MonoBehaviour
 
     void OnDestroy()
     {
-        if (tcpClient != null) tcpClient.OnChatMessageReceived -= OnChatMessageReceived;
-        if (udpServer != null) udpServer.OnPlayerGone -= OnPlayerGone;
-        if (udpClient != null)
-        {
-            udpClient.OnWelcome -= OnWelcome;
-            udpClient.OnPingMeasured -= OnPingMeasured;
-            udpClient.OnPlayersUpdated -= OnPlayersUpdated;
-            udpClient.OnGameStarted -= OnGameStarted;
-        }
+        if (udpClient == null) return;
+
+        udpClient.OnWelcome -= OnWelcome;
+        udpClient.OnPingMeasured -= OnPingMeasured;
+        udpClient.OnPlayersUpdated -= ShowPlayers;
+        udpClient.OnChatUpdated -= ShowChat;
+        udpClient.OnGameStarted -= OnGameStarted;
     }
 
     void Update()
@@ -111,11 +90,10 @@ public class LobbyUI : MonoBehaviour
             if (!udpClient.IsRunning) BackToMenu(udpClient.RefuseReason ?? "Could not connect to the server");
             else if (m_connectTimer > ConnectTimeout) BackToMenu("The server did not answer");
         }
-        else if (m_state == State.InRoom)
+        else if (m_state == State.InRoom && !udpClient.IsRunning)
         {
             // Stopped without the Leave button: the server is gone
-            if (!udpClient.IsRunning) BackToMenu("The connection with the server was lost");
-            else if (m_chatStatus != ChatStatus) ShowChat();
+            BackToMenu("The connection with the server was lost");
         }
 
         if (m_focusChat)
@@ -132,12 +110,9 @@ public class LobbyUI : MonoBehaviour
         int port;
         if (!ReadPort(hostPortInput, out port)) return;
 
-        // TCP and UDP ports are independent, both servers use the same number
         m_hosting = true;
         udpServer.port = port;
-        tcpServer.port = port;
         udpServer.StartNetwork();
-        tcpServer.StartNetwork();
 
         m_state = State.StartingServer;
         SetStatus("Starting the server on port " + port + "...");
@@ -168,13 +143,13 @@ public class LobbyUI : MonoBehaviour
 
     public void SendChat()
     {
-        if (m_state != State.InRoom || !tcpClient.IsConnected) return;
+        if (m_state != State.InRoom) return;
 
         string text = chatInput.text;
         chatInput.text = "";
         m_focusChat = true;   // the input field loses focus on submit
 
-        tcpClient.SendChatMessage(text);
+        udpClient.SendChat(text);
     }
 
     // Only the host has the button. Its game scene creates the round and tells the others
@@ -188,17 +163,17 @@ public class LobbyUI : MonoBehaviour
         BackToMenu("");
     }
 
-    // The servers bind on their own threads, wait for them before joining
+    // The server binds on its own thread, wait for it before joining
     IEnumerator JoinOwnServer(string playerName, int port)
     {
         float waited = 0f;
-        while (ServersRunning && !ServersListening && waited < ServerStartTimeout)
+        while (udpServer.IsRunning && !udpServer.IsListening && waited < ServerStartTimeout)
         {
             waited += Time.unscaledDeltaTime;
             yield return null;
         }
 
-        if (!ServersListening)
+        if (!udpServer.IsListening)
         {
             BackToMenu("Could not start the server. Is port " + port + " already in use?");
             yield break;
@@ -226,27 +201,14 @@ public class LobbyUI : MonoBehaviour
     {
         StopAllCoroutines();
 
-        // Client first, so its LEAVE: still reaches the server
-        tcpClient.Disconnect();
         udpClient.Disconnect();
-
-        if (m_hosting)
-        {
-            tcpServer.Disconnect();
-            udpServer.Disconnect();
-        }
+        if (m_hosting) udpServer.Disconnect();
         m_hosting = false;
     }
 
     void OnWelcome(WelcomeDTO welcome)
     {
-        if (m_state != State.Connecting) return;
-
-        tcpClient.serverIp = udpClient.serverIp;
-        tcpClient.port = udpClient.port;
-        tcpClient.userName = welcome.name;
-        tcpClient.StartNetwork();
-        ShowWaitingRoom();
+        if (m_state == State.Connecting) ShowWaitingRoom();
     }
 
     void OnPingMeasured(int ms)
@@ -254,41 +216,15 @@ public class LobbyUI : MonoBehaviour
         if (m_state == State.InRoom) roomTitleText.text = m_roomTitle + "   -   ping " + ms + " ms";
     }
 
-    void OnPlayersUpdated(List<string> players)
+    void ShowPlayers()
     {
-        if (m_state == State.InRoom)
-            playerListText.text = FormatPlayers(players);
-    }
-
-    string FormatPlayers(List<string> players)
-    {
-        List<string> entries = new List<string>();
-        foreach (string name in players)
-        {
-            PlayerDTO dto;
-            entries.Add(udpClient.PlayerData.TryGetValue(name, out dto) ? CapsuleColors.Paint(name, dto.color) : name);
-        }
-        return "Players (" + players.Count + ")\n\n" + string.Join("\n", entries);
-    }
-
-    void OnChatMessageReceived(string line)
-    {
-        if (m_state == State.InRoom) ShowChat();
+        List<string> names = udpClient.Players.ConvertAll(p => CapsuleColors.Paint(p.playerName, p.color));
+        playerListText.text = "Players (" + names.Count + ")\n\n" + string.Join("\n", names);
     }
 
     void ShowChat()
     {
-        m_chatStatus = ChatStatus;
-        chatHistoryText.text = string.Join("\n", tcpClient.ChatHistory) +
-            (m_chatStatus.Length > 0 ? "\n" + m_chatStatus : "");
-
-        if (tcpClient.IsConnected && !chatInput.interactable) m_focusChat = true;
-        chatInput.interactable = tcpClient.IsConnected;
-    }
-
-    void OnPlayerGone(ClientProxy player, string reason)
-    {
-        tcpServer.Announce(player.Name + " " + reason);
+        chatHistoryText.text = string.Join("\n", udpClient.ChatHistory);
     }
 
     void OnGameStarted(GameStartDTO game)
@@ -296,7 +232,7 @@ public class LobbyUI : MonoBehaviour
         if (m_state == State.InRoom && !m_hosting) EnterGame();
     }
 
-    // The UDP connection has to survive the scene change. The chat closes with the rest of the menu
+    // The connection has to survive the scene change
     void EnterGame()
     {
         m_state = State.InGame;

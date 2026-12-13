@@ -26,7 +26,6 @@ public class LeafLeapGame : MonoBehaviour
 
     const float MaxResultsWait = 2f;         // seconds the host waits after the end for the last states
     const float MinTimeToPlay = 5f;          // who joins with less than this only watches until the next round
-    const float ResultsRepeat = 1f;          // seconds between copies of the results
     const float RankingInterval = 0.2f;
     const float CameraAbove = 3f;
     const float CameraDistance = 12f;
@@ -66,8 +65,7 @@ public class LeafLeapGame : MonoBehaviour
 
     Phase m_phase = Phase.Playing;
     float m_roundEnd;
-    GameOverDTO m_results;
-    float m_nextResults;
+    bool m_decided;              // host only, the results are out
     float m_nextRanking;
 
     NetClimber m_me;
@@ -107,6 +105,7 @@ public class LeafLeapGame : MonoBehaviour
         gameCamera.transform.position = new Vector3(0f, CameraAbove, -CameraDistance);
         resultsPanel.SetActive(false);
         ShowInfo();
+        if (m_client.LastResults.results != null) OnGameOver(m_client.LastResults);
     }
 
     void OnDestroy()
@@ -127,6 +126,7 @@ public class LeafLeapGame : MonoBehaviour
         worldServer.Begin(m_server, netPrefabs);
         seedSpawner.Begin(worldServer, m_stalks);
         foreach (ClientProxy player in m_server.Clients) AddPlayer(player);
+        m_server.StartRound();
         m_server.OnPlayerJoined += OnPlayerJoined;
     }
 
@@ -225,7 +225,7 @@ public class LeafLeapGame : MonoBehaviour
     }
 
     // The network objects were kept alive for this scene, so they go away here.
-    // Their OnDestroy() sends LEAVE: and stops the server
+    // Their OnDestroy() says goodbye and stops the server
     void BackToMenu(string status)
     {
         if (m_leaving) return;
@@ -245,20 +245,16 @@ public class LeafLeapGame : MonoBehaviour
 
     // ---------------------------------------------------------------------------------- round
 
-    // Only the host decides who won, from its own world. It waits for the last state of everybody, but
-    // not forever, and repeats the results in case a datagram is lost
+    // Only the host decides who won, from its own world. It waits for the last state of everybody, but not
+    // forever
     void DecideRound(float timeLeft)
     {
-        if (timeLeft > 0f || Time.time < m_nextResults) return;
-        if (m_results.results == null)
-        {
-            if (timeLeft > -MaxResultsWait && !worldServer.EverybodyFinished(m_game.yourId)) return;
-            worldServer.ApplyStates();   // the last ones may still be waiting for the next tick
-            m_results = ComputeResults();
-        }
+        if (m_decided || timeLeft > 0f) return;
+        if (timeLeft > -MaxResultsWait && !worldServer.EverybodyFinished(m_game.yourId)) return;
 
-        m_server.BroadcastGameOver(m_results);
-        m_nextResults = Time.time + ResultsRepeat;
+        worldServer.ApplyStates();   // the last ones may still be waiting for the next tick
+        m_server.EndRound(ComputeResults());
+        m_decided = true;
     }
 
     GameOverDTO ComputeResults()
@@ -270,7 +266,7 @@ public class LeafLeapGame : MonoBehaviour
 
     void OnGameOver(GameOverDTO results)
     {
-        if (results.seed != m_game.seed) return;   // a late copy from the round before
+        if (results.seed != m_game.seed) return;   // from the round before
 
         m_phase = Phase.Results;
         ShowInfo();

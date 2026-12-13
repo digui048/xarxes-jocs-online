@@ -63,26 +63,6 @@ public static class Serializer
         return dto;
     }
 
-    public static byte[] Serialize(ReadyDTO dto)
-    {
-        MemoryStream stream = new MemoryStream();
-        BinaryWriter writer = new BinaryWriter(stream);
-
-        writer.Write(dto.seed);
-
-        return stream.ToArray();
-    }
-
-    public static ReadyDTO DeserializeReady(byte[] data)
-    {
-        BinaryReader reader = new BinaryReader(new MemoryStream(data));
-        ReadyDTO dto = new ReadyDTO();
-
-        dto.seed = reader.ReadInt32();
-
-        return dto;
-    }
-
     public static byte[] Serialize(GameOverDTO dto)
     {
         MemoryStream stream = new MemoryStream();
@@ -138,6 +118,33 @@ public static class Serializer
         dto.color = reader.ReadByte();
 
         return dto;
+    }
+
+    public static byte[] Serialize(List<PlayerDTO> players)
+    {
+        MemoryStream stream = new MemoryStream();
+        BinaryWriter writer = new BinaryWriter(stream);
+
+        writer.Write((byte)players.Count);
+        foreach (PlayerDTO player in players)
+        {
+            writer.Write(player.playerName);
+            writer.Write(player.color);
+        }
+
+        return stream.ToArray();
+    }
+
+    public static List<PlayerDTO> DeserializePlayerList(byte[] data)
+    {
+        BinaryReader reader = new BinaryReader(new MemoryStream(data));
+        List<PlayerDTO> players = new List<PlayerDTO>();
+
+        int count = reader.ReadByte();
+        for (int i = 0; i < count; i++)
+            players.Add(new PlayerDTO { playerName = reader.ReadString(), color = reader.ReadByte() });
+
+        return players;
     }
 
     public static byte[] Serialize(HelloDTO dto)

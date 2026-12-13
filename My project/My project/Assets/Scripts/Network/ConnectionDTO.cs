@@ -28,10 +28,3 @@ public struct PongDTO
     public int time;     // the one of the Ping
     public int waited;   // ms that the server had it until its next packet, they are not network
 }
-
-// The client is in the round of this seed, so the server can stop repeating its GameStart
-[Serializable]
-public struct ReadyDTO
-{
-    public int seed;
-}

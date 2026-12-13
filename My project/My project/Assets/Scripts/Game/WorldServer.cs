@@ -57,7 +57,7 @@ public class WorldServer : MonoBehaviour
         foreach (int id in Linking.Ids) m_server.Replication.MarkCreate(id);
     }
 
-    void OnPlayerGone(ClientProxy player, string reason)
+    void OnPlayerGone(ClientProxy player)
     {
         Despawn(player.objectId);
     }
