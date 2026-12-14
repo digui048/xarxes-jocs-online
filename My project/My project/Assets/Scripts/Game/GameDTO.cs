@@ -35,7 +35,7 @@ public struct ShotResultDTO
 public struct GameStartDTO
 {
     public int seed;         // of the beanstalks, and it tells one round from another
-    public float timeLeft;   // seconds
+    public float timeLeft;   // seconds, with the countdown
     public int yourId;       // network ID of your capsule, 0 if you only watch
 }
 

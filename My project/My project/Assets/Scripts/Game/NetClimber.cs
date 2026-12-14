@@ -8,8 +8,13 @@ public class NetClimber : NetObject
     const float Smoothing = 20f;        // of the turns and the stretching
     const float Size = 0.6f;
     const float FacingCamera = 180f;
-    const float SeedPulse = 0.5f;       // how much it grows when it takes a seed
-    const float SeedPulseFade = 3f;     // per second
+    const float PulseSize = 0.5f;       // how much it grows when it takes or throws a seed
+    const float PulseFade = 3f;         // per second
+    const float FlashFade = 4f;         // per second
+    const float ReadyShine = 0.5f;      // 0 to 1
+    const float ReadySpeed = 4f;
+
+    static readonly Vector3 HitShape = new Vector3(1.4f, 0.6f, 1.4f);
 
     // How the capsule is stretched during each action
     static readonly Vector3[] Shapes =
@@ -30,7 +35,9 @@ public class NetClimber : NetObject
     readonly Interpolation m_past = new Interpolation();
     bool m_drawn;
     int m_seedsShown;
-    float m_pulse;
+    float m_pulse;                   // these two go from 1 to 0
+    float m_flash;
+    Material m_material;
 
     public override bool Moves { get { return true; } }
     public ClimberState State { get { return m_prediction != null ? m_prediction.State : m_state; } }
@@ -102,11 +109,23 @@ public class NetClimber : NetObject
         m_state = Climbing.Hit(m_state, stalks, m_column);
     }
 
+    public void Pulse()
+    {
+        m_pulse = 1f;
+    }
+
+    // A seed has reached it. The fall may still be on its way from the server
+    public void Flash()
+    {
+        m_flash = 1f;
+    }
+
     void SetColor(byte color)
     {
         m_color = color;
         name = "Climber " + CapsuleColors.Name(color);
-        GetComponent<Renderer>().material.color = CapsuleColors.Get(color);
+        m_material = GetComponent<Renderer>().material;
+        m_material.color = CapsuleColors.Get(color);
     }
 
     public override void Write(BinaryWriter w)
@@ -142,16 +161,21 @@ public class NetClimber : NetObject
         float blend = m_drawn ? 1f - Mathf.Exp(-Smoothing * Time.deltaTime) : 1f;
         m_drawn = true;
 
-        if (seeds > m_seedsShown) m_pulse = SeedPulse;
+        if (seeds > m_seedsShown) Pulse();
         m_seedsShown = seeds;
-        m_pulse = Mathf.Max(0f, m_pulse - SeedPulse * SeedPulseFade * Time.deltaTime);
+        m_pulse = Mathf.Max(0f, m_pulse - PulseFade * Time.deltaTime);
+        m_flash = Mathf.Max(0f, m_flash - FlashFade * Time.deltaTime);
+
+        // It shines while the super jump is ready, so the rivals know what is coming
+        float shine = state.charged ? ReadyShine * Mathf.PingPong(Time.time * ReadySpeed, 1f) : 0f;
+        m_material.color = Color.Lerp(CapsuleColors.Get(m_color), Color.white, Mathf.Max(m_flash, shine));
 
         int action = (int)state.Action;
-        Vector3 shape = action < Shapes.Length ? Shapes[action] : Vector3.one;
+        Vector3 shape = Vector3.Lerp(action < Shapes.Length ? Shapes[action] : Vector3.one, HitShape, m_flash);
         Quaternion facing = Quaternion.Euler(0f, state.side == 0 ? FacingCamera : state.side * 90f, 0f);
 
         transform.position = position;
         transform.rotation = Quaternion.Slerp(transform.rotation, facing, blend);
-        transform.localScale = Vector3.Lerp(transform.localScale, shape * (Size * (1f + m_pulse)), blend);
+        transform.localScale = Vector3.Lerp(transform.localScale, shape * (Size * (1f + PulseSize * m_pulse)), blend);
     }
 }

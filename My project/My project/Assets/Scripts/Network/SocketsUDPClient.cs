@@ -25,7 +25,7 @@ public class SocketsUDPClient : MonoBehaviour
     public List<string> ChatHistory { get; } = new List<string>();
     public GameStartDTO CurrentGame { get; private set; }
     public GameOverDTO LastResults { get; private set; }   // they can arrive before the game scene is ready
-    public float RoundEnd { get; private set; }     // on Time.time
+    public float RoundEnd { get; private set; }     // on Time.unscaledTime
     public string PlayerName { get; private set; }  // the server can change the one we asked for
     public int PlayerId { get; private set; }   // the server gives it in Welcome
     public int PingMs { get; private set; }
@@ -378,7 +378,7 @@ public class SocketsUDPClient : MonoBehaviour
     void OnGameStart(GameStartDTO game)
     {
         CurrentGame = game;
-        RoundEnd = Time.time + game.timeLeft;
+        RoundEnd = Time.unscaledTime + game.timeLeft;
         Debug.Log("[CLIENT] Round started, the ID of my capsule is " + game.yourId);
         if (OnGameStarted != null) OnGameStarted(game);
     }

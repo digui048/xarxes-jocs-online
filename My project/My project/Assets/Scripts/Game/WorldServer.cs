@@ -8,6 +8,7 @@ using UnityEngine;
 public class WorldServer : MonoBehaviour
 {
     const int MaxWaiting = 2;   // inputs of each player that can stay for the next ticks
+    const float StartMargin = 0.1f;  // seconds, for a PC that ends the countdown a bit before
     const float MaxShotError = 2f;   // between where it starts and where the shooter has been
 
     SocketsUDPServer m_server;
@@ -121,7 +122,7 @@ public class WorldServer : MonoBehaviour
 
     void ApplyInput(ClientProxy player, NetClimber climber, InputDTO input)
     {
-        if (m_server.HasResults) input.key = ClimberKey.None;
+        if (m_server.HasResults || Time.unscaledTime < m_server.RoundStart - StartMargin) input.key = ClimberKey.None;
         climber.Move(input, m_stalks);
         if (input.finished) player.finished = true;
         if (OnClimberMoved != null) OnClimberMoved(climber);

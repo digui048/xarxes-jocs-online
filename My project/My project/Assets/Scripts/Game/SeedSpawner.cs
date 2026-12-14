@@ -25,11 +25,12 @@ public class SeedSpawner : MonoBehaviour
     Beanstalks m_stalks;
     float m_nextSpawn;
 
-    public void Begin(WorldServer world, Beanstalks stalks)
+    // wait: seconds until the players can move
+    public void Begin(WorldServer world, Beanstalks stalks, float wait)
     {
         m_world = world;
         m_stalks = stalks;
-        m_nextSpawn = Time.time + SpawnInterval;
+        m_nextSpawn = Time.time + wait + SpawnInterval;
         m_world.OnClimberMoved += OnClimberMoved;
     }
 

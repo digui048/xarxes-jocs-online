@@ -17,11 +17,14 @@ public struct ClimberState
     public int streak;               // right jumps in a row
     public int seedCharge;
     public bool charged;             // the super jump is ready
-    public int stood;                // the leaf it was on in the last tick, 0 in the air. Only for the server
+    public int stood;                // the leaf it was on in the last tick, 0 in the air. It does not travel
 
     public bool InTheAir { get { return tick < flight; } }
-    public bool Busy { get { return tick < flight + (jump == ClimberAction.Fall ? MissPenalty : 0); } }
+    public bool Busy { get { return tick < BusyTicks; } }
+    public bool BusyNextTick { get { return tick + 1 < BusyTicks; } }
     public ClimberAction Action { get { return InTheAir ? jump : ClimberAction.Idle; } }
+
+    int BusyTicks { get { return flight + (jump == ClimberAction.Fall ? MissPenalty : 0); } }
 
     public void Write(BinaryWriter w)
     {

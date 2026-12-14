@@ -12,12 +12,16 @@ public class LeafLeapGame : MonoBehaviour
     const byte ClimberType = 0;              // index in netPrefabs
     const byte SeedType = 1;
 
-    const float RoundTime = 30f;             // seconds
+    const float CountdownTime = 3f;          // seconds
+    const float RoundTime = 30f;
     const int MetresPerLeaf = 10;
 
     const float MaxResultsWait = 2f;         // seconds the host waits after the end for the last keys
     const float MinTimeToPlay = 5f;          // who joins with less than this only watches until the next round
+    const float KeyMemory = 0.2f;            // seconds that a key waits for the capsule to land
+    const float MessageTime = 1f;
     const float TextInterval = 0.1f;
+    const float SeedReach = 0.5f;            // less than from one leaf to the next
     const float CameraAbove = 3f;
     const float CameraDistance = 12f;
     const float CameraMargin = 2.5f;         // to each side of the beanstalks
@@ -39,6 +43,8 @@ public class LeafLeapGame : MonoBehaviour
     public UnityEngine.UI.Outline chargeGlow;
     public GameObject shotsPanel;
     public TMP_Text shotsText;
+    public GameMessage message;
+    public GameChat chat;
     public Camera gameCamera;
     public Material baseMaterial;   // a URP Lit asset, so builds include the shader
 
@@ -47,7 +53,7 @@ public class LeafLeapGame : MonoBehaviour
     public SeedSpawner seedSpawner;
     public List<GameObject> netPrefabs;   // the same list for the server and the clients
 
-    enum Phase { Playing, TimeUp, Results }
+    enum Phase { Countdown, Playing, TimeUp, Results }
 
     SocketsUDPClient m_client;
     SocketsUDPServer m_server;   // only on the host
@@ -55,14 +61,16 @@ public class LeafLeapGame : MonoBehaviour
     Beanstalks m_stalks;
     bool m_leaving;
 
-    Phase m_phase = Phase.Playing;
+    Phase m_phase = Phase.Countdown;
     float m_roundEnd;
+    int m_count;                 // the number of the countdown on screen
     bool m_decided;              // host only, the results are out
     float m_nextTexts;
 
     NetClimber m_me;             // null until it arrives, or if I only watch
     ClientProxy m_host;          // host only, me in the server
-    ClimberKey m_key;            // pressed since the last tick
+    ClimberKey m_key;            // pressed, and not sent yet
+    float m_keyTime;
     int m_nextInput;
     int m_thrown;                // seeds, also the ones the server has not answered yet
     readonly RenderClock m_clock = new RenderClock();   // for the other capsules
@@ -107,14 +115,14 @@ public class LeafLeapGame : MonoBehaviour
 
     void StartAsHost()
     {
-        m_game = m_server.NewRound(RoundTime);
+        m_game = m_server.NewRound(CountdownTime, RoundTime);
         m_roundEnd = m_server.RoundEnd;
         m_stalks = new Beanstalks(m_game.seed, baseMaterial);
 
         m_server.OnTick += SendInput;   // before the world, so a key counts in this same tick
         worldServer.Begin(m_server, netPrefabs, m_stalks);
         worldServer.OnShotResult += OnShotResult;
-        seedSpawner.Begin(worldServer, m_stalks);
+        seedSpawner.Begin(worldServer, m_stalks, CountdownTime);
         foreach (ClientProxy player in m_server.Clients) AddPlayer(player);
         m_server.StartRound();
         m_server.OnPlayerJoined += OnPlayerJoined;
@@ -135,7 +143,7 @@ public class LeafLeapGame : MonoBehaviour
     // Host only: somebody joined in the middle of the round
     void OnPlayerJoined(ClientProxy player)
     {
-        if (m_phase == Phase.Playing && m_roundEnd - Time.time >= MinTimeToPlay) AddPlayer(player);
+        if (m_roundEnd - Time.unscaledTime >= MinTimeToPlay) AddPlayer(player);
     }
 
     // Host only: a capsule, on the first beanstalk that nobody is using
@@ -167,8 +175,9 @@ public class LeafLeapGame : MonoBehaviour
 
         foreach (NetClimber climber in Climbers()) m_stalks.Build(climber.Column);
 
-        float timeLeft = m_roundEnd - Time.time;
+        float timeLeft = m_roundEnd - Time.unscaledTime;
         FindMyClimber();
+        if (m_phase == Phase.Countdown) CountDown(timeLeft);
         if (m_phase == Phase.Playing)
         {
             if (timeLeft > 0f)
@@ -179,6 +188,7 @@ public class LeafLeapGame : MonoBehaviour
             else
             {
                 m_phase = Phase.TimeUp;
+                message.Show("TIME!", MessageTime);
                 if (m_server != null) seedSpawner.Stop();
             }
         }
@@ -186,7 +196,7 @@ public class LeafLeapGame : MonoBehaviour
 
         ShowCharge();
         ShowTexts();
-        timerText.text = m_phase == Phase.Playing ? "0:" + Mathf.CeilToInt(timeLeft).ToString("00") : "";
+        timerText.text = m_phase <= Phase.Playing ? "0:" + Mathf.CeilToInt(Mathf.Min(timeLeft, RoundTime)).ToString("00") : "";
     }
 
     // After the Update of the client and the server, so the tick of this frame already counts
@@ -203,27 +213,54 @@ public class LeafLeapGame : MonoBehaviour
         FollowWithCamera();
     }
 
+    // Who joins in the middle of the round does not see it
+    void CountDown(float timeLeft)
+    {
+        int count = Mathf.Max(0, Mathf.CeilToInt(timeLeft - RoundTime));
+        if (count != m_count) message.Show(count > 0 ? count.ToString() : "GO!", MessageTime);
+        m_count = count;
+        if (count == 0) m_phase = Phase.Playing;
+    }
+
     // On the clients the capsule arrives with the first packet of the server
     void FindMyClimber()
     {
         if (m_me != null) return;
 
-        GameObject go = Linking.Find(m_game.yourId);
-        if (go == null) return;
-
-        m_me = go.GetComponent<NetClimber>();
-        if (m_server == null) m_me.StartPrediction(m_stalks);   // the host has no delay to hide
+        m_me = FindClimber(m_game.yourId);
+        if (m_me != null && m_server == null) m_me.StartPrediction(m_stalks);   // the host has no delay to hide
     }
 
-    // The last one pressed, until the next tick
+    NetClimber FindClimber(int id)
+    {
+        GameObject go = Linking.Find(id);
+        return go != null ? go.GetComponent<NetClimber>() : null;
+    }
+
     void ReadKeys()
     {
         Keyboard keyboard = Keyboard.current;
-        if (keyboard == null) return;
+        if (keyboard == null || chat.Writing) return;
 
-        if (keyboard.spaceKey.wasPressedThisFrame) m_key = ClimberKey.Super;
-        else if (keyboard.leftArrowKey.wasPressedThisFrame || keyboard.aKey.wasPressedThisFrame) m_key = ClimberKey.Left;
-        else if (keyboard.rightArrowKey.wasPressedThisFrame || keyboard.dKey.wasPressedThisFrame) m_key = ClimberKey.Right;
+        if (keyboard.spaceKey.wasPressedThisFrame) PressKey(ClimberKey.Super);
+        else if (keyboard.leftArrowKey.wasPressedThisFrame || keyboard.aKey.wasPressedThisFrame) PressKey(ClimberKey.Left);
+        else if (keyboard.rightArrowKey.wasPressedThisFrame || keyboard.dKey.wasPressedThisFrame) PressKey(ClimberKey.Right);
+    }
+
+    void PressKey(ClimberKey key)
+    {
+        m_key = key;
+        m_keyTime = Time.unscaledTime;
+    }
+
+    // The last one pressed. If it comes a bit before landing, it waits until the capsule can jump
+    ClimberKey TakeKey()
+    {
+        if (m_me.State.BusyNextTick && Time.unscaledTime - m_keyTime < KeyMemory) return ClimberKey.None;
+
+        ClimberKey key = m_key;
+        m_key = ClimberKey.None;
+        return key;
     }
 
     // Each seed I have taken can be thrown once, towards the mouse
@@ -249,8 +286,7 @@ public class LeafLeapGame : MonoBehaviour
     void Shoot(ShotDTO shot)
     {
         m_thrown++;
-        NetClimber target = Shooting.FirstHit(shot, m_me, Climbers());
-        ShowShot(shot, target);
+        ShowShot(shot, m_me, Shooting.FirstHit(shot, m_me, Climbers()));
 
         if (m_server != null) m_host.shots.Enqueue(shot);
         else m_client.SendShot(shot);
@@ -258,15 +294,29 @@ public class LeafLeapGame : MonoBehaviour
 
     void OnShotResult(ShotResultDTO result)
     {
-        if (result.shooterId == m_game.yourId) return;   // already on screen
+        NetClimber shooter = FindClimber(result.shooterId);
+        NetClimber target = FindClimber(result.targetId);
+        bool mine = result.shooterId == m_game.yourId;
+        if (!mine) ShowShot(result.shot, shooter, target);   // mine is already on screen
 
-        GameObject target = Linking.Find(result.targetId);
-        ShowShot(result.shot, target != null ? target.GetComponent<NetClimber>() : null);
+        if (mine && target != null) message.Show("You hit " + target.playerName + "!", MessageTime);
+        else if (shooter != null && result.targetId == m_game.yourId) message.Show(shooter.playerName + " hit you!", MessageTime);
     }
 
-    void ShowShot(ShotDTO shot, NetClimber target)
+    void ShowShot(ShotDTO shot, NetClimber shooter, NetClimber target)
     {
-        FlyingSeed.Throw(netPrefabs[SeedType], new Vector3(shot.x, shot.y), new Vector3(shot.dirX, shot.dirY), target);
+        if (shooter != null) shooter.Pulse();
+        FlyingSeed.Throw(netPrefabs[SeedType], new Vector3(shot.x, shot.y), new Vector3(shot.dirX, shot.dirY), target, shooter == m_me);
+    }
+
+    // On a client. The answer of the server takes a round trip
+    void HideTakenSeed()
+    {
+        if (m_me.State.stood == 0) return;
+
+        Vector3 leaf = m_stalks.Stand(m_me.Column, m_me.State.stood);
+        foreach (NetSeed seed in Linking.FindAll<NetSeed>())
+            if (Vector3.Distance(seed.transform.position, leaf) < SeedReach) seed.Hide();
     }
 
     // One per tick, also without a key: the capsule moves one tick with each of them. The host is already in
@@ -275,12 +325,12 @@ public class LeafLeapGame : MonoBehaviour
     {
         if (m_me == null) return;
 
-        InputDTO input = new InputDTO { number = m_nextInput++, key = m_key, finished = m_phase != Phase.Playing };
-        m_key = ClimberKey.None;
+        InputDTO input = new InputDTO { number = m_nextInput++, key = TakeKey(), finished = m_phase > Phase.Playing };
         if (m_server != null) m_host.inputs.Enqueue(input);
         else
         {
             m_me.Prediction.Predict(input);
+            HideTakenSeed();
             m_client.SendInput(input);
         }
     }
@@ -414,7 +464,7 @@ public class LeafLeapGame : MonoBehaviour
     // The bar fills with every right jump and pulses once the super jump is ready
     void ShowCharge()
     {
-        bool playing = m_phase == Phase.Playing && m_me != null;
+        bool playing = m_phase <= Phase.Playing && m_me != null;
         chargePanel.gameObject.SetActive(playing);
         if (!playing) return;
 

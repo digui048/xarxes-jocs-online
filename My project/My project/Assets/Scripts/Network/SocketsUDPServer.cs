@@ -45,7 +45,8 @@ public class SocketsUDPServer : MonoBehaviour
     public event Action<ClientProxy> OnPlayerJoined;
     public event Action<ClientProxy> OnPlayerGone;
 
-    public float RoundEnd { get; private set; }   // on Time.time
+    public float RoundStart { get; private set; }   // after the countdown. Both on Time.unscaledTime
+    public float RoundEnd { get; private set; }
     public int CurrentTick { get; private set; }
     public bool HasResults { get { return m_results.results != null; } }
     public IReadOnlyList<ClientProxy> Clients { get { return m_clients; } }
@@ -399,10 +400,11 @@ public class SocketsUDPServer : MonoBehaviour
     }
 
     // Nobody has a capsule yet. The game creates them and then calls StartRound
-    public GameStartDTO NewRound(float duration)
+    public GameStartDTO NewRound(float countdown, float duration)
     {
         m_roundSeed = new System.Random().Next(1, int.MaxValue);
-        RoundEnd = Time.time + duration;
+        RoundStart = Time.unscaledTime + countdown;
+        RoundEnd = RoundStart + duration;
         m_results = new GameOverDTO();
         foreach (ClientProxy c in m_clients)
         {
@@ -414,7 +416,7 @@ public class SocketsUDPServer : MonoBehaviour
             c.replication.Stop();
         }
         Debug.Log("[SERVER] Round started with " + m_clients.Count + " players");
-        return new GameStartDTO { seed = m_roundSeed, timeLeft = duration };
+        return new GameStartDTO { seed = m_roundSeed, timeLeft = countdown + duration };
     }
 
     public void StartRound()
@@ -426,7 +428,7 @@ public class SocketsUDPServer : MonoBehaviour
     {
         client.connection.SendReliable(Messages.GameStart(new GameStartDTO
         {
-            seed = m_roundSeed, timeLeft = Mathf.Max(0f, RoundEnd - Time.time), yourId = client.objectId,
+            seed = m_roundSeed, timeLeft = Mathf.Max(0f, RoundEnd - Time.unscaledTime), yourId = client.objectId,
         }));
     }
 
