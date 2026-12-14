@@ -30,6 +30,19 @@ public class Interpolation
         return Vector3.Lerp(a.position, b.position, (tick - a.tick) / (b.tick - a.tick));
     }
 
+    // In the last second. A shot that is lost and sent again comes when the shooter is already somewhere else
+    public bool HasBeenAt(Vector2 point, float margin)
+    {
+        Vector2 low = m_states[0].position;
+        Vector2 high = low;
+        foreach (var s in m_states)
+        {
+            low = Vector2.Min(low, s.position);
+            high = Vector2.Max(high, s.position);
+        }
+        return point.x > low.x - margin && point.x < high.x + margin && point.y > low.y - margin && point.y < high.y + margin;
+    }
+
     // What it was doing at that moment
     public ClimberState StateAt(float tick)
     {

@@ -12,6 +12,7 @@ public class NetDebugOverlay : MonoBehaviour
     static int s_sent, s_received, s_sentBytes, s_receivedBytes;   // this second so far
     static int s_sentRate, s_receivedRate, s_sentBytesRate, s_receivedBytesRate;
     static float s_windowStart;
+    static Rect s_panel;   // empty if it is hidden
     static readonly SortedDictionary<string, string> s_lines = new SortedDictionary<string, string>();
     static readonly List<(string label, Func<float> get, Action<float> set, float min, float max)> s_sliders =
         new List<(string, Func<float>, Action<float>, float, float)>();
@@ -34,6 +35,12 @@ public class NetDebugOverlay : MonoBehaviour
 
     public static void AddButton(string label, Action click) { s_buttons.Add((label, click)); }
 
+    // For the clicks of the game. The mouse counts from below, the panel from above
+    public static bool Covers(Vector2 mouse)
+    {
+        return s_panel.Contains(new Vector2(mouse.x, Screen.height - mouse.y));
+    }
+
     // Text above an object, only for this frame
     public static void Label(GameObject target, string text)
     {
@@ -48,6 +55,7 @@ public class NetDebugOverlay : MonoBehaviour
         s_sent = s_received = s_sentBytes = s_receivedBytes = 0;
         s_sentRate = s_receivedRate = s_sentBytesRate = s_receivedBytesRate = 0;
         s_windowStart = 0;
+        s_panel = Rect.zero;
         s_lines.Clear(); s_sliders.Clear(); s_buttons.Clear(); s_labels.Clear();
     }
 
@@ -64,6 +72,7 @@ public class NetDebugOverlay : MonoBehaviour
 
     void OnGUI()
     {
+        s_panel = visible ? new Rect(10, 10, 360, Screen.height - 20) : Rect.zero;
         if (visible)
         {
             DrawLabels();
@@ -88,7 +97,7 @@ public class NetDebugOverlay : MonoBehaviour
 
     void DrawPanel()
     {
-        GUILayout.BeginArea(new Rect(10, 10, 360, Screen.height - 20), GUI.skin.box);
+        GUILayout.BeginArea(s_panel, GUI.skin.box);
         GUILayout.Label("<b>NETWORK</b>   (F1 hides)", new GUIStyle(GUI.skin.label) { richText = true });
         GUILayout.Label("Sent      " + s_sentRate + " packets/s, " + s_sentBytesRate + " bytes/s");
         GUILayout.Label("Received  " + s_receivedRate + " packets/s, " + s_receivedBytesRate + " bytes/s");

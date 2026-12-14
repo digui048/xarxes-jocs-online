@@ -3,6 +3,61 @@ using System.IO;
 
 public static class Serializer
 {
+    public static byte[] Serialize(ShotDTO dto)
+    {
+        MemoryStream stream = new MemoryStream();
+        BinaryWriter writer = new BinaryWriter(stream);
+
+        writer.Write(dto.input);
+        writer.Write(dto.tick);
+        writer.Write(dto.x);
+        writer.Write(dto.y);
+        writer.Write(dto.dirX);
+        writer.Write(dto.dirY);
+
+        return stream.ToArray();
+    }
+
+    public static ShotDTO DeserializeShot(byte[] data)
+    {
+        BinaryReader reader = new BinaryReader(new MemoryStream(data));
+        ShotDTO dto = new ShotDTO();
+
+        dto.input = reader.ReadInt32();
+        dto.tick = reader.ReadSingle();
+        dto.x = reader.ReadSingle();
+        dto.y = reader.ReadSingle();
+        dto.dirX = reader.ReadSingle();
+        dto.dirY = reader.ReadSingle();
+
+        return dto;
+    }
+
+    public static byte[] Serialize(ShotResultDTO dto)
+    {
+        MemoryStream stream = new MemoryStream();
+        BinaryWriter writer = new BinaryWriter(stream);
+
+        writer.Write(dto.shooterId);
+        writer.Write(dto.targetId);
+        writer.Write(Serialize(dto.shot));
+
+        return stream.ToArray();
+    }
+
+    public static ShotResultDTO DeserializeShotResult(byte[] data)
+    {
+        MemoryStream stream = new MemoryStream(data);
+        BinaryReader reader = new BinaryReader(stream);
+        ShotResultDTO dto = new ShotResultDTO();
+
+        dto.shooterId = reader.ReadInt32();
+        dto.targetId = reader.ReadInt32();
+        dto.shot = DeserializeShot(reader.ReadBytes((int)(stream.Length - stream.Position)));
+
+        return dto;
+    }
+
     public static byte[] Serialize(InputDTO dto)
     {
         MemoryStream stream = new MemoryStream();

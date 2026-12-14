@@ -15,7 +15,7 @@ public class SocketsUDPClient : MonoBehaviour
     public byte color;   // the one we ask for, the server can change it
 
     const float PingInterval = 0.25f; // seconds
-    const float HelloInterval = 1f;   // seconds
+    const float HelloInterval = 0.25f;   // seconds
     const float ServerTimeout = 5f;   // seconds of silence before the server counts as gone
     const float MaxClockStep = 0.5f;  // seconds
     const int LeaveCopies = 3;
@@ -41,6 +41,7 @@ public class SocketsUDPClient : MonoBehaviour
     public event Action OnChatUpdated;
     public event Action<GameStartDTO> OnGameStarted;
     public event Action<BinaryReader> OnReplication;
+    public event Action<ShotResultDTO> OnShotResult;
     public event Action<GameOverDTO> OnGameOver;
 
     const int MaxPacketSize = 64 * 1024;
@@ -245,6 +246,11 @@ public class SocketsUDPClient : MonoBehaviour
         Connection.SendReliable(Messages.Input(input));
     }
 
+    public void SendShot(ShotDTO shot)
+    {
+        Connection.SendReliable(Messages.Shot(shot));
+    }
+
     void ReceiveLoop()
     {
         byte[] buffer = new byte[MaxPacketSize];
@@ -325,6 +331,11 @@ public class SocketsUDPClient : MonoBehaviour
                 break;
             case MsgType.Replication:
                 if (OnReplication != null) OnReplication(reader);
+                break;
+            case MsgType.ShotResult:
+                ShotResultDTO shot;
+                if (!Messages.ReadShotResult(reader, out shot)) Debug.Log("[CLIENT] Dropped a broken ShotResult message");
+                else if (OnShotResult != null) OnShotResult(shot);
                 break;
             case MsgType.GameOver:
                 GameOverDTO results;

@@ -17,7 +17,6 @@ public class SeedSpawner : MonoBehaviour
         public NetClimber climber;   // the only one who can reach this beanstalk
         public int level;
         public float dieAt;
-        public bool reached;
     }
 
     readonly List<NetClimber> m_climbers = new List<NetClimber>();
@@ -60,15 +59,10 @@ public class SeedSpawner : MonoBehaviour
         Spawn();
     }
 
-    // A jump always lands, so whoever was going to this leaf takes the seed when it stands on it, or when the
-    // next jump has already started
     void OnClimberMoved(NetClimber climber)
     {
         Seed seed = m_seeds.Find(s => s.climber == climber);
-        if (seed == null) return;
-
-        if (climber.Level == seed.level) seed.reached = true;
-        if (!seed.reached || climber.Level == seed.level && climber.State.InTheAir) return;
+        if (seed == null || climber.State.stood != seed.level) return;
 
         climber.TakeSeed();
         Remove(seed);

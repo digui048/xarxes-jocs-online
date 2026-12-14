@@ -31,6 +31,18 @@ public class LinkingContext
         return m_objects.TryGetValue(id, out go) ? go : null;
     }
 
+    // The objects that have this component
+    public List<T> FindAll<T>() where T : Component
+    {
+        List<T> found = new List<T>();
+        foreach (GameObject go in m_objects.Values)
+        {
+            T component = go != null ? go.GetComponent<T>() : null;
+            if (component != null) found.Add(component);
+        }
+        return found;
+    }
+
     public void Unregister(int id)
     {
         m_objects.Remove(id);

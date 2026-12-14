@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 using UnityEngine.SceneManagement;
 
@@ -9,6 +10,7 @@ public class LeafLeapGame : MonoBehaviour
     public const string SceneName = "LeafLeap";
     const string MenuScene = "MainMenu";
     const byte ClimberType = 0;              // index in netPrefabs
+    const byte SeedType = 1;
 
     const float RoundTime = 30f;             // seconds
     const int MetresPerLeaf = 10;
@@ -35,6 +37,8 @@ public class LeafLeapGame : MonoBehaviour
     public UnityEngine.UI.Image chargeFill;
     public TMP_Text chargeText;
     public UnityEngine.UI.Outline chargeGlow;
+    public GameObject shotsPanel;
+    public TMP_Text shotsText;
     public Camera gameCamera;
     public Material baseMaterial;   // a URP Lit asset, so builds include the shader
 
@@ -60,6 +64,7 @@ public class LeafLeapGame : MonoBehaviour
     ClientProxy m_host;          // host only, me in the server
     ClimberKey m_key;            // pressed since the last tick
     int m_nextInput;
+    int m_thrown;                // seeds, also the ones the server has not answered yet
     readonly RenderClock m_clock = new RenderClock();   // for the other capsules
 
     public LinkingContext Linking { get { return m_server != null ? worldServer.Linking : worldClient.Linking; } }
@@ -92,9 +97,11 @@ public class LeafLeapGame : MonoBehaviour
             m_server.OnPlayerJoined -= OnPlayerJoined;
             m_server.OnTick -= SendInput;
         }
+        if (worldServer != null) worldServer.OnShotResult -= OnShotResult;
         if (m_client == null) return;
         m_client.OnGameOver -= OnGameOver;
         m_client.OnTick -= SendInput;
+        m_client.OnShotResult -= OnShotResult;
         m_client.OnGameStarted -= OnNewRound;
     }
 
@@ -106,6 +113,7 @@ public class LeafLeapGame : MonoBehaviour
 
         m_server.OnTick += SendInput;   // before the world, so a key counts in this same tick
         worldServer.Begin(m_server, netPrefabs, m_stalks);
+        worldServer.OnShotResult += OnShotResult;
         seedSpawner.Begin(worldServer, m_stalks);
         foreach (ClientProxy player in m_server.Clients) AddPlayer(player);
         m_server.StartRound();
@@ -120,6 +128,7 @@ public class LeafLeapGame : MonoBehaviour
 
         worldClient.Begin(m_client, netPrefabs);
         m_client.OnTick += SendInput;
+        m_client.OnShotResult += OnShotResult;
         m_client.OnGameStarted += OnNewRound;
     }
 
@@ -162,7 +171,11 @@ public class LeafLeapGame : MonoBehaviour
         FindMyClimber();
         if (m_phase == Phase.Playing)
         {
-            if (timeLeft > 0f) ReadKeys();
+            if (timeLeft > 0f)
+            {
+                ReadKeys();
+                ReadMouse();
+            }
             else
             {
                 m_phase = Phase.TimeUp;
@@ -211,6 +224,49 @@ public class LeafLeapGame : MonoBehaviour
         if (keyboard.spaceKey.wasPressedThisFrame) m_key = ClimberKey.Super;
         else if (keyboard.leftArrowKey.wasPressedThisFrame || keyboard.aKey.wasPressedThisFrame) m_key = ClimberKey.Left;
         else if (keyboard.rightArrowKey.wasPressedThisFrame || keyboard.dKey.wasPressedThisFrame) m_key = ClimberKey.Right;
+    }
+
+    // Each seed I have taken can be thrown once, towards the mouse
+    void ReadMouse()
+    {
+        Mouse mouse = Mouse.current;
+        if (mouse == null || !mouse.leftButton.wasPressedThisFrame || m_me == null || m_thrown >= m_me.seeds) return;
+
+        Vector2 at = mouse.position.ReadValue();
+        if (EventSystem.current.IsPointerOverGameObject() || NetDebugOverlay.Covers(at)) return;
+
+        // The beanstalks are on the plane z = 0
+        Ray ray = gameCamera.ScreenPointToRay(at);
+        Vector2 from = m_me.transform.position;
+        Vector2 direction = ((Vector2)ray.GetPoint(-ray.origin.z / ray.direction.z) - from).normalized;
+        Shoot(new ShotDTO
+        {
+            input = m_nextInput - 1, tick = m_clock.ShownTick, x = from.x, y = from.y, dirX = direction.x, dirY = direction.y,
+        });
+    }
+
+    // The seed flies at once. The rival only falls when the server says so
+    void Shoot(ShotDTO shot)
+    {
+        m_thrown++;
+        NetClimber target = Shooting.FirstHit(shot, m_me, Climbers());
+        ShowShot(shot, target);
+
+        if (m_server != null) m_host.shots.Enqueue(shot);
+        else m_client.SendShot(shot);
+    }
+
+    void OnShotResult(ShotResultDTO result)
+    {
+        if (result.shooterId == m_game.yourId) return;   // already on screen
+
+        GameObject target = Linking.Find(result.targetId);
+        ShowShot(result.shot, target != null ? target.GetComponent<NetClimber>() : null);
+    }
+
+    void ShowShot(ShotDTO shot, NetClimber target)
+    {
+        FlyingSeed.Throw(netPrefabs[SeedType], new Vector3(shot.x, shot.y), new Vector3(shot.dirX, shot.dirY), target);
     }
 
     // One per tick, also without a key: the capsule moves one tick with each of them. The host is already in
@@ -305,13 +361,7 @@ public class LeafLeapGame : MonoBehaviour
     // The ones still playing, highest first
     List<NetClimber> Climbers()
     {
-        List<NetClimber> climbers = new List<NetClimber>();
-        foreach (int id in Linking.Ids)
-        {
-            GameObject go = Linking.Find(id);
-            NetClimber climber = go != null ? go.GetComponent<NetClimber>() : null;
-            if (climber != null) climbers.Add(climber);
-        }
+        List<NetClimber> climbers = Linking.FindAll<NetClimber>();
         climbers.Sort((a, b) => b.Level.CompareTo(a.Level));
         return climbers;
     }
@@ -345,6 +395,10 @@ public class LeafLeapGame : MonoBehaviour
 
         m_nextTexts = Time.time + TextInterval;
         infoText.text = InfoLine();
+
+        int shots = m_me != null && m_phase == Phase.Playing ? m_me.seeds - m_thrown : 0;
+        shotsPanel.SetActive(shots > 0);
+        shotsText.text = shots + (shots == 1 ? " seed" : " seeds") + " to throw: click on a rival";
         rankingText.text = string.Join("\n", Climbers().ConvertAll(RankingLine));
     }
 

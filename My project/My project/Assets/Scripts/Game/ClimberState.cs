@@ -17,6 +17,7 @@ public struct ClimberState
     public int streak;               // right jumps in a row
     public int seedCharge;
     public bool charged;             // the super jump is ready
+    public int stood;                // the leaf it was on in the last tick, 0 in the air. Only for the server
 
     public bool InTheAir { get { return tick < flight; } }
     public bool Busy { get { return tick < flight + (jump == ClimberAction.Fall ? MissPenalty : 0); } }

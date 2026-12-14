@@ -19,6 +19,7 @@ public class NetClimber : NetObject
 
     public string playerName = "";
     public int seeds;                // taken in this round
+    public int thrown;               // of those. Only in the server
 
     ClimberState m_state;            // in the server, or the last one that came from there
     Vector3 m_position;              // at the end of that tick
@@ -35,6 +36,7 @@ public class NetClimber : NetObject
     public ClimberState State { get { return m_prediction != null ? m_prediction.State : m_state; } }
     public int Level { get { return State.level; } }
     public PredictedClimber Prediction { get { return m_prediction; } }
+    public int LastInput { get { return m_lastInput; } }
     public int Column { get { return m_column; } }
     public int PlayerColor { get { return m_color; } }
 
@@ -63,6 +65,16 @@ public class NetClimber : NetObject
         if (m_past.Count > 0) Draw(m_past.At(tick), m_past.StateAt(tick));
     }
 
+    public Vector3 PositionAt(float tick)
+    {
+        return m_past.At(tick);
+    }
+
+    public bool HasBeenAt(Vector2 point, float margin)
+    {
+        return m_past.HasBeenAt(point, margin);
+    }
+
     // Server: one tick of its player
     public void Move(InputDTO input, Beanstalks stalks)
     {
@@ -82,6 +94,12 @@ public class NetClimber : NetObject
     {
         seeds++;
         m_state = Climbing.TakeSeed(m_state);
+    }
+
+    // Server: a seed has hit it
+    public void Fall(Beanstalks stalks)
+    {
+        m_state = Climbing.Hit(m_state, stalks, m_column);
     }
 
     void SetColor(byte color)

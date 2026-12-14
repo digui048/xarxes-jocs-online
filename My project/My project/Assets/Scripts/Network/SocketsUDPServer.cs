@@ -304,6 +304,10 @@ public class SocketsUDPServer : MonoBehaviour
             case MsgType.Leave:
                 RemoveClient(client, "left");
                 break;
+            case MsgType.Shot:
+                ShotDTO shot;
+                if (Messages.ReadShot(reader, out shot) && client.ready) client.shots.Enqueue(shot);
+                break;
             case MsgType.Input:
                 InputDTO input;
                 if (Messages.ReadInput(reader, out input) && client.ready) client.inputs.Enqueue(input);
@@ -406,6 +410,7 @@ public class SocketsUDPServer : MonoBehaviour
             c.ready = false;
             c.finished = false;
             c.inputs.Clear();
+            c.shots.Clear();
             c.replication.Stop();
         }
         Debug.Log("[SERVER] Round started with " + m_clients.Count + " players");
@@ -423,6 +428,11 @@ public class SocketsUDPServer : MonoBehaviour
         {
             seed = m_roundSeed, timeLeft = Mathf.Max(0f, RoundEnd - Time.time), yourId = client.objectId,
         }));
+    }
+
+    public void SendShotResult(ShotResultDTO result)
+    {
+        BroadcastReliable(Messages.ShotResult(result));
     }
 
     // Who joins from now on gets them too

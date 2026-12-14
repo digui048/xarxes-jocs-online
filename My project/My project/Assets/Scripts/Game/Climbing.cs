@@ -9,6 +9,7 @@ public static class Climbing
     public const int ChargeSteps = 10;       // to charge the super jump: 1 for each right jump in a row...
     const int SeedSteps = 3;                 // ...and 3 for each seed, which a wrong jump does not take away
     const int SuperJumpLeaves = 3;
+    const int HitLeaves = 2;                 // lost when a seed hits
 
     const int JumpTicks = 5;
     const int FallTicks = 7;                 // plus 1 for each leaf lost
@@ -19,6 +20,7 @@ public static class Climbing
     public static ClimberState Move(ClimberState state, ClimberKey key, Beanstalks stalks, int column)
     {
         if (state.Busy) state.tick++;
+        state.stood = state.InTheAir ? 0 : state.level;
         if (state.Busy || key == ClimberKey.None) return state;
 
         if (key == ClimberKey.Super) return state.charged ? SuperJump(state, stalks, column) : state;
@@ -29,6 +31,15 @@ public static class Climbing
     {
         state.seedCharge += SeedSteps;
         return CheckCharge(state);
+    }
+
+    // Also in the middle of a jump, which is lost
+    public static ClimberState Hit(ClimberState state, Beanstalks stalks, int column)
+    {
+        int target = Mathf.Max(0, state.level - HitLeaves);
+        int side = target > 0 ? stalks.Side(target) : state.side;
+        state.streak = 0;
+        return StartJump(state, ClimberAction.Fall, target, side, FallTicks + HitLeaves, stalks, column);
     }
 
     // part: of the next tick, from 0 to 1

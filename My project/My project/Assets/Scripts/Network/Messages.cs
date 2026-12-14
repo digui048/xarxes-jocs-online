@@ -18,12 +18,14 @@ public enum MsgType : byte
     GameOver = 12,
     Replication = 13,
     Input = 14,
+    Shot = 15,
+    ShotResult = 16,
 }
 
 // Every message: one MsgType byte, then the content
 public static class Messages
 {
-    public const int GameVersion = 15;   // one more every time the messages change
+    public const int GameVersion = 16;   // one more every time the messages change
 
     public static byte[] Hello(HelloDTO dto)
     {
@@ -65,6 +67,16 @@ public static class Messages
     public static byte[] PlayerList(List<PlayerDTO> players)
     {
         return Wrap(MsgType.PlayerList, Serializer.Serialize(players));
+    }
+
+    public static byte[] Shot(ShotDTO dto)
+    {
+        return Wrap(MsgType.Shot, Serializer.Serialize(dto));
+    }
+
+    public static byte[] ShotResult(ShotResultDTO dto)
+    {
+        return Wrap(MsgType.ShotResult, Serializer.Serialize(dto));
     }
 
     public static byte[] Input(InputDTO dto)
@@ -133,6 +145,16 @@ public static class Messages
     public static bool ReadPlayerList(BinaryReader reader, out List<PlayerDTO> players)
     {
         return Read(reader, Serializer.DeserializePlayerList, out players);
+    }
+
+    public static bool ReadShot(BinaryReader reader, out ShotDTO dto)
+    {
+        return Read(reader, Serializer.DeserializeShot, out dto);
+    }
+
+    public static bool ReadShotResult(BinaryReader reader, out ShotResultDTO dto)
+    {
+        return Read(reader, Serializer.DeserializeShotResult, out dto);
     }
 
     public static bool ReadInput(BinaryReader reader, out InputDTO dto)

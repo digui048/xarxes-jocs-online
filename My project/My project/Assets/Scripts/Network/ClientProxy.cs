@@ -17,6 +17,7 @@ public class ClientProxy
     public bool ready;         // it has the scene of this round open
     public bool finished;      // all its keys of this round are here
     public readonly Queue<InputDTO> inputs = new Queue<InputDTO>();   // the world applies them on the next tick
+    public readonly Queue<ShotDTO> shots = new Queue<ShotDTO>();
 
     public string Name { get { return data.playerName; } }
 }

@@ -8,6 +8,7 @@ using UnityEngine;
 public class WorldServer : MonoBehaviour
 {
     const int MaxWaiting = 2;   // inputs of each player that can stay for the next ticks
+    const float MaxShotError = 2f;   // between where it starts and where the shooter has been
 
     SocketsUDPServer m_server;
     List<GameObject> m_prefabs;   // index = type
@@ -15,6 +16,7 @@ public class WorldServer : MonoBehaviour
     float m_start;
 
     public event Action<NetClimber> OnClimberMoved;   // once for each input
+    public event Action<ShotResultDTO> OnShotResult;
 
     public LinkingContext Linking { get { return m_server != null ? m_server.Linking : null; } }
 
@@ -97,6 +99,24 @@ public class WorldServer : MonoBehaviour
             ApplyInput(player, climber, player.inputs.Dequeue());
         }
         climber.Remember(m_server.CurrentTick, m_stalks);
+
+        // After the inputs that came before it, then the shooter is where it was on its screen
+        while (player.shots.Count > 0 && player.shots.Peek().input <= climber.LastInput) Shoot(climber, player.shots.Dequeue());
+    }
+
+    // Each seed can be thrown once
+    void Shoot(NetClimber shooter, ShotDTO shot)
+    {
+        if (m_server.HasResults || shooter.thrown >= shooter.seeds) return;
+        if (!shooter.HasBeenAt(new Vector2(shot.x, shot.y), MaxShotError)) return;
+
+        shooter.thrown++;
+        NetClimber target = Shooting.FirstHit(shot, shooter, Linking.FindAll<NetClimber>());
+        if (target != null) target.Fall(m_stalks);
+
+        ShotResultDTO result = new ShotResultDTO { shooterId = shooter.id, targetId = target != null ? target.id : 0, shot = shot };
+        m_server.SendShotResult(result);
+        if (OnShotResult != null) OnShotResult(result);
     }
 
     void ApplyInput(ClientProxy player, NetClimber climber, InputDTO input)

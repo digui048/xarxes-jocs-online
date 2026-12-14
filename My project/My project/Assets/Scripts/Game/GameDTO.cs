@@ -10,6 +10,27 @@ public struct InputDTO
     public bool finished;    // its time is up, no more keys after this one
 }
 
+// A seed thrown at a rival
+[Serializable]
+public struct ShotDTO
+{
+    public int input;      // the last one of the shooter before it
+    public float tick;     // of the server, the one on the screen of the shooter
+    public float x;
+    public float y;
+    public float dirX;
+    public float dirY;
+}
+
+// What the server tells everybody about a shot
+[Serializable]
+public struct ShotResultDTO
+{
+    public int shooterId;   // network IDs
+    public int targetId;    // 0 if it hits nobody
+    public ShotDTO shot;
+}
+
 [Serializable]
 public struct GameStartDTO
 {
