@@ -21,7 +21,7 @@ public static class Climbing
     {
         if (state.Busy) state.tick++;
         state.stood = state.InTheAir ? 0 : state.level;
-        if (state.Busy || key == ClimberKey.None) return state;
+        if (state.Busy || key == ClimberKey.None || state.level == Beanstalks.Levels) return state;
 
         if (key == ClimberKey.Super) return state.charged ? SuperJump(state, stalks, column) : state;
         return Jump(state, key == ClimberKey.Left ? -1 : 1, stalks, column);
@@ -58,7 +58,7 @@ public static class Climbing
     static ClimberState Jump(ClimberState state, int side, Beanstalks stalks, int column)
     {
         int target = state.level + 1;
-        if (target <= Beanstalks.Levels && stalks.Side(target) == side)
+        if (stalks.Side(target) == side)
         {
             state.streak++;
             return StartJump(CheckCharge(state), ClimberAction.Jump, target, side, JumpTicks, stalks, column);

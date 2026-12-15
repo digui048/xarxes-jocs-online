@@ -17,6 +17,7 @@ public class SocketsUDPServer : MonoBehaviour
     const int MaxChatLength = 200;
     const int MaxPacketSize = 64 * 1024;
     const float MaxClockStep = 0.5f;          // seconds
+    const float CrashSilence = 1f;            // seconds. Somebody who is still there sends 20 packets in that time
     const int LeaveCopies = 3;
 
     // time: when it arrived, taken on the network thread
@@ -321,7 +322,11 @@ public class SocketsUDPServer : MonoBehaviour
 
     void OnHello(HelloDTO hello, EndPoint from, Connection connection)
     {
-        if (hello.version == Messages.GameVersion) hello.player.playerName = CleanName(hello.player.playerName);
+        if (hello.version == Messages.GameVersion)
+        {
+            hello.player.playerName = CleanName(hello.player.playerName);
+            RemoveCrashed(hello.player.playerName, from);
+        }
 
         string reason = RefuseReason(hello);
         if (reason != null)
@@ -451,6 +456,14 @@ public class SocketsUDPServer : MonoBehaviour
 
         Announce(client.Name + " " + reason);
         if (OnPlayerGone != null) OnPlayerGone(client);
+    }
+
+    // Somebody whose game crashed can come back with the same name, without waiting for the timeout
+    void RemoveCrashed(string name, EndPoint from)
+    {
+        ClientProxy old = FindClient(name);
+        if (old == null || SilenceOf(old) < CrashSilence) return;
+        if (((IPEndPoint)old.address).Address.Equals(((IPEndPoint)from).Address)) RemoveClient(old, "timed out");
     }
 
     // A crash sends no Leave

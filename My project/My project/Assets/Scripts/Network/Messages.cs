@@ -25,7 +25,7 @@ public enum MsgType : byte
 // Every message: one MsgType byte, then the content
 public static class Messages
 {
-    public const int GameVersion = 17;   // one more every time the messages change
+    public const int GameVersion = 18;   // one more every time the messages change
 
     public static byte[] Hello(HelloDTO dto)
     {

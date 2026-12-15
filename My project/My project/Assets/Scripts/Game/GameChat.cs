@@ -10,8 +10,10 @@ public class GameChat : MonoBehaviour
     const int MaxLines = 5;
     const float LineTime = 8f;       // seconds on screen
     const float ReopenTime = 0.1f;   // so the Enter that sends does not open it again
+    const float ClosedAlpha = 0.6f;
 
     public TMP_InputField input;
+    public CanvasGroup inputGroup;
     public GameObject historyPanel;
     public TMP_Text historyText;
 
@@ -39,6 +41,9 @@ public class GameChat : MonoBehaviour
 
     void Update()
     {
+        // While nobody writes, the clicks go to the rivals behind it
+        inputGroup.alpha = Writing ? 1f : ClosedAlpha;
+        inputGroup.blocksRaycasts = Writing;
         historyPanel.SetActive(historyText.text.Length > 0 && (Writing || Time.unscaledTime < m_hideAt));
 
         Keyboard keyboard = Keyboard.current;

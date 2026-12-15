@@ -103,8 +103,6 @@ public class NetDebugOverlay : MonoBehaviour
         GUILayout.Label("Received  " + s_receivedRate + " packets/s, " + s_receivedBytesRate + " bytes/s");
         GUILayout.Label("Networked objects  " + NetworkedObjects);
 
-        foreach (var line in s_lines) GUILayout.Label(line.Key + "  " + line.Value);
-
         foreach (var (label, get, set, min, max) in s_sliders)
         {
             float v = get();
@@ -114,6 +112,9 @@ public class NetDebugOverlay : MonoBehaviour
         }
         foreach (var (label, click) in s_buttons)
             if (GUILayout.Button(label)) click();
+
+        // The last ones, with many players they do not fit
+        foreach (var line in s_lines) GUILayout.Label(line.Key + "  " + line.Value);
         GUILayout.EndArea();
     }
 }

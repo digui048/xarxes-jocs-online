@@ -5,7 +5,7 @@ using UnityEngine;
 // builds each one from the seed when it sees a capsule that needs it
 public class Beanstalks
 {
-    public const int Levels = 100;
+    public const int Levels = 150;   // more than anybody can climb in a round
 
     const float ColumnSpacing = 4f;
     const float LevelHeight = 1.2f;

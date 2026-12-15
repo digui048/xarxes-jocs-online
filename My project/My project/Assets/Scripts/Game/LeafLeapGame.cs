@@ -1,9 +1,10 @@
 using System.Collections.Generic;
-using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 using UnityEngine.SceneManagement;
+
+public enum GamePhase { Countdown, Playing, TimeUp, Results }
 
 public class LeafLeapGame : MonoBehaviour
 {
@@ -14,38 +15,17 @@ public class LeafLeapGame : MonoBehaviour
 
     const float CountdownTime = 3f;          // seconds
     const float RoundTime = 30f;
-    const int MetresPerLeaf = 10;
 
     const float MaxResultsWait = 2f;         // seconds the host waits after the end for the last keys
     const float MinTimeToPlay = 5f;          // who joins with less than this only watches until the next round
     const float KeyMemory = 0.2f;            // seconds that a key waits for the capsule to land
     const float MessageTime = 1f;
-    const float TextInterval = 0.1f;
     const float SeedReach = 0.5f;            // less than from one leaf to the next
-    const float CameraAbove = 3f;
-    const float CameraDistance = 12f;
-    const float CameraMargin = 2.5f;         // to each side of the beanstalks
-    const float CameraSpeed = 5f;
 
-    static readonly Color ChargingColor = new Color(0.3f, 0.8f, 1f);
-    static readonly Color ReadyColor = new Color(1f, 0.85f, 0.1f);
-    static readonly Color ReadyFlash = new Color(1f, 0.45f, 0.1f);
-
-    public TMP_Text infoText;
-    public TMP_Text timerText;
-    public TMP_Text rankingText;
-    public GameObject resultsPanel;
-    public TMP_Text resultsText;
-    public GameObject playAgainButton;
-    public RectTransform chargePanel;
-    public UnityEngine.UI.Image chargeFill;
-    public TMP_Text chargeText;
-    public UnityEngine.UI.Outline chargeGlow;
-    public GameObject shotsPanel;
-    public TMP_Text shotsText;
+    public GameHud hud;
     public GameMessage message;
     public GameChat chat;
-    public Camera gameCamera;
+    public GameCamera gameCamera;
     public Material baseMaterial;   // a URP Lit asset, so builds include the shader
 
     public WorldServer worldServer;
@@ -53,19 +33,16 @@ public class LeafLeapGame : MonoBehaviour
     public SeedSpawner seedSpawner;
     public List<GameObject> netPrefabs;   // the same list for the server and the clients
 
-    enum Phase { Countdown, Playing, TimeUp, Results }
-
     SocketsUDPClient m_client;
     SocketsUDPServer m_server;   // only on the host
     GameStartDTO m_game;
     Beanstalks m_stalks;
     bool m_leaving;
 
-    Phase m_phase = Phase.Countdown;
+    GamePhase m_phase = GamePhase.Countdown;
     float m_roundEnd;
     int m_count;                 // the number of the countdown on screen
     bool m_decided;              // host only, the results are out
-    float m_nextTexts;
 
     NetClimber m_me;             // null until it arrives, or if I only watch
     ClientProxy m_host;          // host only, me in the server
@@ -77,6 +54,10 @@ public class LeafLeapGame : MonoBehaviour
 
     public LinkingContext Linking { get { return m_server != null ? worldServer.Linking : worldClient.Linking; } }
     public int MyId { get { return m_game.yourId; } }
+    public NetClimber Me { get { return m_me; } }
+    public GamePhase Phase { get { return m_phase; } }
+    public float TimeLeft { get { return Mathf.Clamp(m_roundEnd - Time.unscaledTime, 0f, RoundTime); } }
+    public int Shots { get { return m_me != null && m_phase == GamePhase.Playing ? m_me.seeds - m_thrown : 0; } }
     public PredictedClimber Prediction { get { return m_me != null ? m_me.Prediction : null; } }
 
     void Start()
@@ -93,8 +74,6 @@ public class LeafLeapGame : MonoBehaviour
         else StartAsClient();
         m_client.OnGameOver += OnGameOver;
 
-        gameCamera.transform.position = new Vector3(0f, CameraAbove, -CameraDistance);
-        resultsPanel.SetActive(false);
         if (m_client.LastResults.results != null) OnGameOver(m_client.LastResults);
     }
 
@@ -177,8 +156,8 @@ public class LeafLeapGame : MonoBehaviour
 
         float timeLeft = m_roundEnd - Time.unscaledTime;
         FindMyClimber();
-        if (m_phase == Phase.Countdown) CountDown(timeLeft);
-        if (m_phase == Phase.Playing)
+        if (m_phase == GamePhase.Countdown) CountDown(timeLeft);
+        if (m_phase == GamePhase.Playing)
         {
             if (timeLeft > 0f)
             {
@@ -187,16 +166,12 @@ public class LeafLeapGame : MonoBehaviour
             }
             else
             {
-                m_phase = Phase.TimeUp;
+                m_phase = GamePhase.TimeUp;
                 message.Show("TIME!", MessageTime);
                 if (m_server != null) seedSpawner.Stop();
             }
         }
         if (m_server != null) DecideRound(timeLeft);
-
-        ShowCharge();
-        ShowTexts();
-        timerText.text = m_phase <= Phase.Playing ? "0:" + Mathf.CeilToInt(Mathf.Min(timeLeft, RoundTime)).ToString("00") : "";
     }
 
     // After the Update of the client and the server, so the tick of this frame already counts
@@ -205,12 +180,16 @@ public class LeafLeapGame : MonoBehaviour
         if (m_leaving) return;
 
         m_clock.Update(m_server != null ? m_server.CurrentTick : worldClient.NewestTick, Time.deltaTime);
-        foreach (NetClimber climber in Climbers())
+        List<NetClimber> climbers = Climbers();
+        foreach (NetClimber climber in climbers)
         {
             if (climber == m_me) climber.DrawMine(m_server != null ? m_server.TickPart : m_client.TickPart, m_stalks);
             else climber.DrawAt(m_clock.ShownTick);
         }
-        FollowWithCamera();
+
+        // If I am only watching, the highest one
+        NetClimber followed = m_me == null && climbers.Count > 0 ? climbers[0] : m_me;
+        if (followed != null) gameCamera.Follow(followed.transform.position, m_stalks);
     }
 
     // Who joins in the middle of the round does not see it
@@ -219,7 +198,7 @@ public class LeafLeapGame : MonoBehaviour
         int count = Mathf.Max(0, Mathf.CeilToInt(timeLeft - RoundTime));
         if (count != m_count) message.Show(count > 0 ? count.ToString() : "GO!", MessageTime);
         m_count = count;
-        if (count == 0) m_phase = Phase.Playing;
+        if (count == 0) m_phase = GamePhase.Playing;
     }
 
     // On the clients the capsule arrives with the first packet of the server
@@ -272,10 +251,8 @@ public class LeafLeapGame : MonoBehaviour
         Vector2 at = mouse.position.ReadValue();
         if (EventSystem.current.IsPointerOverGameObject() || NetDebugOverlay.Covers(at)) return;
 
-        // The beanstalks are on the plane z = 0
-        Ray ray = gameCamera.ScreenPointToRay(at);
         Vector2 from = m_me.transform.position;
-        Vector2 direction = ((Vector2)ray.GetPoint(-ray.origin.z / ray.direction.z) - from).normalized;
+        Vector2 direction = (gameCamera.PointAt(at) - from).normalized;
         Shoot(new ShotDTO
         {
             input = m_nextInput - 1, tick = m_clock.ShownTick, x = from.x, y = from.y, dirX = direction.x, dirY = direction.y,
@@ -325,7 +302,7 @@ public class LeafLeapGame : MonoBehaviour
     {
         if (m_me == null) return;
 
-        InputDTO input = new InputDTO { number = m_nextInput++, key = TakeKey(), finished = m_phase > Phase.Playing };
+        InputDTO input = new InputDTO { number = m_nextInput++, key = TakeKey(), finished = m_phase > GamePhase.Playing };
         if (m_server != null) m_host.inputs.Enqueue(input);
         else
         {
@@ -343,7 +320,7 @@ public class LeafLeapGame : MonoBehaviour
     // Host only: the scene starts again with a new beanstalk, and takes the others with it
     public void PlayAgain()
     {
-        if (m_server != null && m_phase == Phase.Results) SceneManager.LoadScene(SceneName);
+        if (m_server != null && m_phase == GamePhase.Results) SceneManager.LoadScene(SceneName);
     }
 
     // The network objects were kept alive for this scene, so they go away here.
@@ -381,7 +358,7 @@ public class LeafLeapGame : MonoBehaviour
     GameOverDTO ComputeResults()
     {
         List<ResultDTO> results = Climbers().ConvertAll(
-            c => new ResultDTO { name = c.playerName, metres = c.Level * MetresPerLeaf });
+            c => new ResultDTO { name = c.playerName, metres = c.Metres });
         return new GameOverDTO { seed = m_game.seed, results = results };
     }
 
@@ -389,110 +366,15 @@ public class LeafLeapGame : MonoBehaviour
     {
         if (results.seed != m_game.seed) return;   // from the round before
 
-        m_phase = Phase.Results;
-        resultsPanel.SetActive(true);
-        playAgainButton.SetActive(m_server != null);
-
-        List<string> lines = new List<string> { "Results", "" };
-        List<string> winners = new List<string>();
-        for (int i = 0; i < results.results.Count; i++)
-        {
-            ResultDTO r = results.results[i];
-            lines.Add((i + 1) + ".   " + r.name + "   " + r.metres + " m");
-            if (r.metres == results.results[0].metres) winners.Add(r.name);
-        }
-        lines.Add("");
-        if (winners.Count == 1) lines.Add(winners[0] + " wins!");
-        else if (winners.Count > 1) lines.Add(string.Join(" and ", winners) + " win!");
-        if (m_server == null) lines.Add("Waiting for the host to play again");
-        resultsText.text = string.Join("\n", lines);
+        m_phase = GamePhase.Results;
+        hud.ShowResults(results.results, m_server != null);
     }
 
     // The ones still playing, highest first
-    List<NetClimber> Climbers()
+    public List<NetClimber> Climbers()
     {
         List<NetClimber> climbers = Linking.FindAll<NetClimber>();
-        climbers.Sort((a, b) => b.Level.CompareTo(a.Level));
+        climbers.Sort((a, b) => a.Level != b.Level ? b.Level.CompareTo(a.Level) : a.id.CompareTo(b.id));
         return climbers;
-    }
-
-    // -------------------------------------------------------------------------------------- view
-
-    // Follows my capsule, or the highest one if I am only watching, as far as needed to see every beanstalk
-    void FollowWithCamera()
-    {
-        NetClimber target = m_me;
-        if (target == null)
-        {
-            List<NetClimber> climbers = Climbers();
-            if (climbers.Count == 0) return;
-            target = climbers[0];
-        }
-
-        float halfWidth = (m_stalks.Right - m_stalks.Left) / 2f + CameraMargin;
-        float widthPerMetre = Mathf.Tan(gameCamera.fieldOfView * Mathf.Deg2Rad / 2f) * gameCamera.aspect;
-        Vector3 goal = new Vector3((m_stalks.Left + m_stalks.Right) / 2f, target.transform.position.y + CameraAbove,
-            -Mathf.Max(CameraDistance, halfWidth / widthPerMetre));
-
-        gameCamera.transform.position = Vector3.Lerp(gameCamera.transform.position, goal, 1f - Mathf.Exp(-CameraSpeed * Time.deltaTime));
-    }
-
-    // The heights and the seeds come from the replicated world
-    void ShowTexts()
-    {
-        rankingText.transform.parent.gameObject.SetActive(m_phase != Phase.Results);
-        if (Time.time < m_nextTexts) return;
-
-        m_nextTexts = Time.time + TextInterval;
-        infoText.text = InfoLine();
-
-        int shots = m_me != null && m_phase == Phase.Playing ? m_me.seeds - m_thrown : 0;
-        shotsPanel.SetActive(shots > 0);
-        shotsText.text = shots + (shots == 1 ? " seed" : " seeds") + " to throw: click on a rival";
-        rankingText.text = string.Join("\n", Climbers().ConvertAll(RankingLine));
-    }
-
-    string InfoLine()
-    {
-        string text = "Leaf Leap";
-        if (m_me != null) text += "   -   you are the " + CapsuleColors.Name(m_me.PlayerColor) + " capsule   -   " + m_me.Level * MetresPerLeaf + " m";
-        else if (m_game.yourId == 0) text += "   -   you are watching, you play the next round";
-        if (m_phase == Phase.TimeUp) text += "   -   time is up!";
-        return text;
-    }
-
-    // The bar fills with every right jump and pulses once the super jump is ready
-    void ShowCharge()
-    {
-        bool playing = m_phase <= Phase.Playing && m_me != null;
-        chargePanel.gameObject.SetActive(playing);
-        if (!playing) return;
-
-        ClimberState me = m_me.State;
-        int steps = me.charged ? Climbing.ChargeSteps : me.streak + me.seedCharge;
-        chargeFill.rectTransform.anchorMax = new Vector2((float)steps / Climbing.ChargeSteps, 1f);
-        chargeGlow.enabled = me.charged;
-        if (me.charged)
-        {
-            float pulse = Mathf.PingPong(Time.time * 4f, 1f);
-            chargeText.text = "SPACE: SUPER JUMP!";
-            chargeText.color = Color.Lerp(ReadyColor, Color.white, pulse);
-            chargeFill.color = Color.Lerp(ReadyColor, ReadyFlash, pulse);
-            chargeGlow.effectColor = Color.Lerp(ReadyColor, ReadyFlash, pulse);
-            chargePanel.localScale = Vector3.one * (1f + 0.08f * pulse);
-        }
-        else
-        {
-            chargeText.text = "Super jump   " + steps + " / " + Climbing.ChargeSteps;
-            chargeText.color = Color.white;
-            chargeFill.color = ChargingColor;
-            chargePanel.localScale = Vector3.one;
-        }
-    }
-
-    string RankingLine(NetClimber c)
-    {
-        string seeds = c.seeds == 0 ? "" : "   " + c.seeds + (c.seeds == 1 ? " seed" : " seeds");
-        return CapsuleColors.Paint(c.playerName, c.PlayerColor) + "   " + c.Level * MetresPerLeaf + " m" + seeds;
     }
 }

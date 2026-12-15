@@ -5,6 +5,7 @@ using UnityEngine;
 // server, with prediction, and the others see it a bit late, with interpolation
 public class NetClimber : NetObject
 {
+    const int MetresPerLeaf = 10;
     const float Smoothing = 20f;        // of the turns and the stretching
     const float Size = 0.6f;
     const float FacingCamera = 180f;
@@ -42,6 +43,7 @@ public class NetClimber : NetObject
     public override bool Moves { get { return true; } }
     public ClimberState State { get { return m_prediction != null ? m_prediction.State : m_state; } }
     public int Level { get { return State.level; } }
+    public int Metres { get { return Level * MetresPerLeaf; } }
     public PredictedClimber Prediction { get { return m_prediction; } }
     public int LastInput { get { return m_lastInput; } }
     public int Column { get { return m_column; } }
